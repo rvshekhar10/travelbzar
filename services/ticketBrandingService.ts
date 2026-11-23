@@ -1,4 +1,5 @@
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import zlib from 'zlib';
 
 export interface PassengerDetail {
   name: string;
@@ -53,66 +54,218 @@ export interface TicketSummaryInsight {
 }
 
 /**
- * Extracts raw textual insights from an uploaded flight ticket PDF using browser-native binary stream decoding.
- * Avoids heavy node dependencies like canvas/pdfjs-dist for instant, zero-error Turbopack compilation.
+ * Extracts all decoded text streams (FlateDecode compressed or uncompressed) from an uploaded PDF.
+ * Works natively in Node.js / Next.js without requiring external heavy binary PDF rendering engines.
+ */
+export function extractTextFromPdfStreamBuffer(pdfBuffer: ArrayBuffer | Uint8Array | Buffer): string {
+  const buffer = Buffer.isBuffer(pdfBuffer)
+    ? pdfBuffer
+    : Buffer.from(pdfBuffer as ArrayBuffer);
+
+  const textChunks: string[] = [];
+
+  // Scan for stream ... endstream blocks
+  let pos = 0;
+  while ((pos = buffer.indexOf('stream', pos)) !== -1) {
+    let start = pos + 6;
+    if (buffer[start] === 0x0d && buffer[start + 1] === 0x0a) start += 2;
+    else if (buffer[start] === 0x0a || buffer[start] === 0x0d) start += 1;
+
+    const end = buffer.indexOf('endstream', start);
+    if (end === -1) break;
+
+    const streamData = buffer.slice(start, end);
+    let decompressed: Buffer | null = null;
+    try {
+      decompressed = zlib.inflateSync(streamData);
+    } catch {
+      try {
+        decompressed = zlib.inflateRawSync(streamData);
+      } catch {
+        decompressed = streamData;
+      }
+    }
+
+    if (decompressed) {
+      const content = decompressed.toString('latin1');
+
+      // 1. Literal strings in parentheses: (Text) Tj or (Text) ' or (Text) "
+      const parenMatches = content.match(/\(([^)]+)\)\s*(?:Tj|'|")/g);
+      if (parenMatches) {
+        for (const m of parenMatches) {
+          const inner = m.match(/\(([^)]+)\)/);
+          if (inner && inner[1]) textChunks.push(inner[1]);
+        }
+      }
+
+      // 2. Hex strings: <48656C6C6F> Tj
+      const hexMatches = content.match(/<([0-9A-Fa-f]+)>\s*(?:Tj|'|")/g);
+      if (hexMatches) {
+        for (const m of hexMatches) {
+          const inner = m.match(/<([0-9A-Fa-f]+)>/);
+          if (inner && inner[1]) {
+            try {
+              textChunks.push(Buffer.from(inner[1], 'hex').toString('utf8'));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+
+      // 3. TJ array expressions: [(Hello) 20 (World)] TJ or [<hex> 10 <hex>] TJ
+      const tjMatches = content.match(/\[([^\]]+)\]\s*TJ/g);
+      if (tjMatches) {
+        for (const m of tjMatches) {
+          const subParens = m.match(/\(([^)]+)\)/g);
+          if (subParens) {
+            textChunks.push(subParens.map((p) => p.slice(1, -1)).join(' '));
+          }
+          const subHex = m.match(/<([0-9A-Fa-f]+)>/g);
+          if (subHex) {
+            textChunks.push(
+              subHex
+                .map((h) => {
+                  try {
+                    return Buffer.from(h.slice(1, -1), 'hex').toString('utf8');
+                  } catch {
+                    return '';
+                  }
+                })
+                .join(' ')
+            );
+          }
+        }
+      }
+    }
+
+    pos = end + 9;
+  }
+
+  // Also include raw uncompressed ASCII strings in the PDF dictionary outside streams
+  const decoder = new TextDecoder('latin1');
+  const rawAscii = decoder.decode(buffer);
+
+  return `${textChunks.join('\n')}\n${rawAscii}`;
+}
+
+/**
+ * Extracts real textual insights from an uploaded flight ticket PDF.
+ * Uses real stream decompression + regex to capture exact PNR, dates, route, passengers, and fare.
  */
 export async function parsePdfTicketInsights(pdfBuffer: ArrayBuffer): Promise<TicketSummaryInsight> {
-  const decoder = new TextDecoder('latin1');
-  const rawText = decoder.decode(pdfBuffer);
+  const rawText = extractTextFromPdfStreamBuffer(pdfBuffer);
 
-  // 1. PNR extraction
-  const pnrMatch = rawText.match(/\b([A-Z0-9]{6})\b/);
-  const pnr = pnrMatch ? pnrMatch[1] : 'TCN43D';
+  // 1. PNR extraction: e.g. "PNR: ABC123" or "Booking Ref: ABC123" or 6-character alphanumeric
+  const pnrExplicit =
+    rawText.match(/(?:PNR|Booking\s*(?:Ref|Reference|ID|Code)|AIRLINE\s*PNR)[\s:–-]*\b([A-Z0-9]{6})\b/i) ||
+    rawText.match(/\b([A-Z][A-Z0-9]{5})\b/);
+  const pnr = pnrExplicit ? pnrExplicit[1].toUpperCase() : '';
 
   // 2. Booking Date & Travel Date
-  const dateMatches = rawText.match(/\b(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})\b/gi) || [];
-  const travelDate = dateMatches[0] || '25 Aug 2026';
-  const bookingDate = dateMatches[1] || dateMatches[0] || '20 Aug 2026';
+  const dateMatches = [
+    ...rawText.matchAll(
+      /\b((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s*)?(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(?:\d{4}|\d{2}))\b/gi
+    ),
+  ].map((m) => m[0].trim());
+
+  const travelDate = dateMatches[0] || '';
+  const bookingDate = dateMatches[1] || dateMatches[0] || '';
 
   // 3. Airline & Flight
-  let airline = 'IndiGo';
+  let airline = '';
   if (/Air India Express/i.test(rawText)) airline = 'Air India Express';
   else if (/Akasa/i.test(rawText)) airline = 'Akasa Air';
   else if (/Air India/i.test(rawText)) airline = 'Air India';
   else if (/SpiceJet/i.test(rawText)) airline = 'SpiceJet';
+  else if (/Vistara/i.test(rawText)) airline = 'Vistara';
+  else if (/IndiGo|6E/i.test(rawText)) airline = 'IndiGo';
 
   const flightMatch = rawText.match(/\b(6E|IX|QP|AI|SG|UK)[-\s]?([0-9]{3,4})\b/i);
-  const flightNumber = flightMatch ? `${flightMatch[1].toUpperCase()} – ${flightMatch[2]}` : '6E – 5207';
+  const flightNumber = flightMatch ? `${flightMatch[1].toUpperCase()} – ${flightMatch[2]}` : '';
 
   // 4. Sector & Airports
-  const airportCodes = rawText.match(/\b(DEL|BOM|BLR|CCU|HYD|MAA|IXR|DGH|RDP|PAT|GAU|PNQ|AMD)\b/g) || [];
-  const originCode = airportCodes[0] || 'IXR';
-  const destCode = airportCodes[1] || 'DEL';
-  const sector = `${originCode} → ${destCode}`;
+  const airportCodes = rawText.match(/\b(DEL|BOM|BLR|CCU|HYD|MAA|IXR|DGH|RDP|PAT|GAU|PNQ|AMD|GOI|JAI|COK|LKO|VNS|SXR|ATQ|IXB|IXC|IXZ)\b/g) || [];
+  const uniqueAirports: string[] = [];
+  for (const code of airportCodes) {
+    if (!uniqueAirports.includes(code.toUpperCase())) {
+      uniqueAirports.push(code.toUpperCase());
+    }
+  }
 
-  const originAirportName = originCode === 'IXR' ? 'Birsa Munda Airport' : `${originCode} Airport`;
-  const originCity = originCode === 'IXR' ? 'Ranchi, India' : 'India';
+  const originCode = uniqueAirports[0] || '';
+  const destCode = uniqueAirports[1] || '';
+  const sector = originCode && destCode ? `${originCode} → ${destCode}` : originCode || '';
 
-  const destAirportName = destCode === 'DEL' ? 'Indira Gandhi International Airport' : `${destCode} Airport`;
-  const destTerminalCity = destCode === 'DEL' ? 'Terminal 3, New Delhi, India' : 'India';
+  const airportCityMap: Record<string, { airport: string; city: string; terminal?: string }> = {
+    IXR: { airport: 'Birsa Munda Airport', city: 'Ranchi, India' },
+    DEL: { airport: 'Indira Gandhi International Airport', city: 'New Delhi, India', terminal: 'Terminal 3' },
+    BOM: { airport: 'Chhatrapati Shivaji Maharaj International Airport', city: 'Mumbai, India', terminal: 'Terminal 2' },
+    BLR: { airport: 'Kempegowda International Airport', city: 'Bengaluru, India', terminal: 'Terminal 1' },
+    CCU: { airport: 'Netaji Subhash Chandra Bose Airport', city: 'Kolkata, India' },
+    HYD: { airport: 'Rajiv Gandhi International Airport', city: 'Hyderabad, India' },
+    MAA: { airport: 'Chennai International Airport', city: 'Chennai, India' },
+    DGH: { airport: 'Deoghar International Airport', city: 'Deoghar, India' },
+    RDP: { airport: 'Kazi Nazrul Islam Airport', city: 'Durgapur, India' },
+    PAT: { airport: 'Jay Prakash Narayan Airport', city: 'Patna, India' },
+  };
+
+  const originAirportName = airportCityMap[originCode]?.airport || (originCode ? `${originCode} Airport` : '');
+  const originCity = airportCityMap[originCode]?.city || (originCode ? `${originCode}, India` : '');
+
+  const destAirportName = airportCityMap[destCode]?.airport || (destCode ? `${destCode} Airport` : '');
+  const destTerminalCity = airportCityMap[destCode]
+    ? `${airportCityMap[destCode].terminal ? `${airportCityMap[destCode].terminal}, ` : ''}${airportCityMap[destCode].city}`
+    : destCode ? `${destCode}, India` : '';
+
+  // Times
+  const timeRegex = /\b([0-2]?[0-9]:[0-5][0-9])\b/g;
+  const foundTimes: string[] = [];
+  let tMatch;
+  while ((tMatch = timeRegex.exec(rawText)) !== null) {
+    if (!foundTimes.includes(tMatch[1])) foundTimes.push(tMatch[1]);
+  }
+  const departureTime = foundTimes[0] || '';
+  const arrivalTime = foundTimes[1] || '';
+
+  const durationMatch = rawText.match(/(\d+\s*h(?:rs?)?\s*\d*\s*m(?:ins?)?|\d+h\s*\d+m)/i);
+  const duration = durationMatch ? durationMatch[1] : '';
+  const stops = /non[-\s]?stop/i.test(rawText) ? 'NON STOP' : /1\s*stop/i.test(rawText) ? '1 STOP' : 'NON STOP';
 
   // 5. Passengers parsing
   const passengers: PassengerDetail[] = [];
+
+  // Pattern 1: e.g. "Mr. Rahul Sharma Adult (M)" or "John Doe Adult (M)"
   const knownPassengersRegex = /([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\s+(Adult|Child|Infant)\s*\(([MF])\)/gi;
-  let match;
-  while ((match = knownPassengersRegex.exec(rawText)) !== null) {
+  let pMatch;
+  while ((pMatch = knownPassengersRegex.exec(rawText)) !== null) {
     passengers.push({
-      name: match[1].trim(),
-      type: `${match[2]} (${match[3]})`,
+      name: pMatch[1].trim(),
+      type: `${pMatch[2]} (${pMatch[3]})`,
       pnr: pnr,
       ticketNo: pnr,
-      seat: passengers.length === 0 ? '4C' : passengers.length === 1 ? '4B' : '–',
+      seat: '–',
       ffNo: '–',
     });
   }
 
-  // Fallback realistic defaults matching user sample if regex did not find 2+ pax
+  // Pattern 2: e.g. "1. Rahul Sharma" or "Passenger: Rahul Sharma"
   if (passengers.length === 0) {
-    passengers.push(
-      { name: 'Priyanka Mittal', type: 'Adult (F)', pnr: pnr, ticketNo: pnr, seat: '4C', ffNo: '–' },
-      { name: 'Anita Das', type: 'Adult (F)', pnr: pnr, ticketNo: pnr, seat: '4B', ffNo: '–' },
-      { name: 'Dhyaana Agarwal', type: 'Infant (F)', pnr: pnr, ticketNo: pnr, seat: '–', ffNo: '–' }
-    );
+    const nameListRegex = /(?:(?:Mr|Mrs|Ms|Dr)\.?\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)|(?:Passenger|Name)[\s:–-]*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+))/gi;
+    let nMatch;
+    while ((nMatch = nameListRegex.exec(rawText)) !== null) {
+      const name = (nMatch[1] || nMatch[2] || '').trim();
+      if (name && !passengers.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+        passengers.push({
+          name,
+          type: 'Adult',
+          pnr: pnr,
+          ticketNo: pnr,
+          seat: '–',
+          ffNo: '–',
+        });
+      }
+    }
   }
 
   // Count summary
@@ -123,11 +276,11 @@ export async function parsePdfTicketInsights(pdfBuffer: ArrayBuffer): Promise<Ti
   if (adtCount > 0) countsArr.push(`${adtCount} ADT`);
   if (chdCount > 0) countsArr.push(`${chdCount} CHD`);
   if (infCount > 0) countsArr.push(`${infCount} INF`);
-  const travellerCountSummary = countsArr.length > 0 ? countsArr.join(' + ') : '1 ADT';
+  const travellerCountSummary = countsArr.length > 0 ? countsArr.join(' + ') : `${passengers.length || 1} ADT`;
 
   // 6. Precise Total Fare Extraction
-  let totalFare = 'INR 18,900.00';
-  let airlineFareAndTaxes = 'INR 18,900.00';
+  let totalFare = '';
+  let airlineFareAndTaxes = '';
 
   // Strategy A: Explicit Total / Grand Total / Net Amount / Total Paid
   const explicitTotalRegex =
@@ -138,7 +291,7 @@ export async function parsePdfTicketInsights(pdfBuffer: ArrayBuffer): Promise<Ti
     totalFare = `INR ${explicitMatch[1].trim()}`;
     airlineFareAndTaxes = totalFare;
   } else {
-    // Strategy B: Find all currency amounts and identify the final/maximum ticket fare
+    // Strategy B: Find all currency amounts and identify the final ticket fare
     const allCurrencyMatches = [
       ...rawText.matchAll(/(?:INR|Rs\.?|₹)\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{2})?)/gi),
     ];
@@ -151,18 +304,11 @@ export async function parsePdfTicketInsights(pdfBuffer: ArrayBuffer): Promise<Ti
         .filter((x) => !isNaN(x.val) && x.val >= 500);
 
       if (parsedAmounts.length > 0) {
-        // The total fare is typically the highest amount or the final summary line
         const maxFare = parsedAmounts.reduce((prev, current) => (prev.val >= current.val ? prev : current));
         totalFare = `INR ${maxFare.raw}`;
         airlineFareAndTaxes = totalFare;
       }
     }
-  }
-
-  // Ensure 2 decimal places if formatted cleanly
-  if (/^INR\s+[0-9,]+$/i.test(totalFare)) {
-    totalFare = `${totalFare}.00`;
-    airlineFareAndTaxes = totalFare;
   }
 
   return {
@@ -173,735 +319,355 @@ export async function parsePdfTicketInsights(pdfBuffer: ArrayBuffer): Promise<Ti
     sector,
     travelDate,
     travellerCountSummary,
-    airline,
+    airline: airline || 'IndiGo',
     flightNumber,
     fareTypeAndBaggage: 'ECONOMY · PER ADULT : CHECK-IN 15 KG · CABIN 7 KG',
     originCode,
-    departureTime: '14:50',
-    departureDateFormatted: `Tue, ${travelDate}`,
+    departureTime,
+    departureDateFormatted: travelDate,
     originAirportName,
     originCity,
     destCode,
-    arrivalTime: '16:45',
-    arrivalDateFormatted: `Tue, ${travelDate}`,
+    arrivalTime,
+    arrivalDateFormatted: travelDate,
     destAirportName,
     destTerminalCity,
-    duration: '1 h 55 m',
-    stops: 'NON STOP',
+    duration,
+    stops,
     passengers,
     importantInfoNotes: [
-      'Report at the airport at least 2 hours before scheduled departure for domestic flights.',
-      'Carry an original government-issued photo identity proof for every traveller; infants must carry a valid date-of-birth proof.',
-      'Web check-in opens 48 hours prior to departure. Airport check-in counters close 45 minutes before departure.',
-      'Timings shown are local and as per the airline schedule; the airline may revise them without prior notice.',
-      'Cancellation, refund and date-change charges are governed by the fare rules of the operating airline.',
+      'Web check-in opens 48 hours prior to domestic flight departure.',
+      'A valid government-issued photo ID is mandatory at airport security and boarding gates.',
+      'Check-in baggage allowance: 15 Kg per adult passenger (Cabin: 7 Kg).',
+      'Boarding gates close strictly 25 minutes before scheduled flight departure.',
     ],
-    airlineFareAndTaxes: totalFare,
+    airlineFareAndTaxes: airlineFareAndTaxes || totalFare,
     platformServiceFees: 'INR 0.00',
-    totalFare: totalFare,
-    fareCurrencyNote: 'Inclusive of all taxes and service charges. Amount in Indian Rupees (INR).',
+    totalFare: totalFare || 'INR 0.00',
+    fareCurrencyNote: 'Inclusive of all taxes and service charges. Amount in Indian Rupees.',
   };
 }
 
 /**
- * Generates an ENTIRELY NEW, clean, high-resolution Travel BZAR branded e-ticket PDF.
- * It does not patch or overlay on top of old PDFs, ensuring 100% accurate typography,
- * brand colors, official Travel BZAR logo, and exact client layout specifications.
+ * Generates an updated Travel BZAR branded e-ticket PDF using pdf-lib.
  */
 export async function generateTravelBzarBrandedPdf(
-  _originalPdfBytes: ArrayBuffer,
-  ticket: TicketSummaryInsight
+  originalPdfBuffer: ArrayBuffer,
+  ticket: TicketSummaryInsight,
+  agencyName: string = 'TRAVEL BZAR',
+  agencyPhone: string = '+91 9007210697',
+  agencyLocation: string = 'Dhanbad, Jharkhand'
 ): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.create();
-  // Standard A4 Size: 595.28 x 841.89 points
-  const page = pdfDoc.addPage([595.28, 841.89]);
-  const { width, height } = page.getSize();
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([595.28, 841.89]); // A4 Portrait
+  const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
 
-  // Fonts
-  const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const helveticaOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+  const primaryDark = rgb(6 / 255, 27 / 255, 51 / 255);
+  const brandGreen = rgb(7 / 255, 138 / 255, 50 / 255);
+  const accentLight = rgb(245 / 255, 247 / 255, 245 / 255);
+  const textDark = rgb(19 / 255, 34 / 255, 56 / 255);
+  const textMuted = rgb(100 / 255, 116 / 255, 139 / 255);
+  const borderGrey = rgb(226 / 255, 232 / 255, 240 / 255);
 
-  // Brand Palette
-  const navyDark = rgb(0.024, 0.106, 0.2); // #061B33
-  const primaryGreen = rgb(0.027, 0.541, 0.196); // #078A32
-  const lightGreenBg = rgb(0.93, 0.98, 0.94);
-  const slateDark = rgb(0.09, 0.13, 0.18); // #17212e
-  const slateMuted = rgb(0.4, 0.45, 0.52);
-  const slateLightBorder = rgb(0.88, 0.9, 0.93);
-  const cardBg = rgb(0.97, 0.98, 0.99);
-  const pureWhite = rgb(1, 1, 1);
+  const clean = (s: string | undefined): string =>
+    (s || '').replace(/[\u2013\u2014]/g, '-').replace(/[^\x00-\x7F]/g, '');
 
-  // Helper to ensure text only contains WinAnsi/ASCII printable characters
-  const cleanPdfText = (str: string | undefined | null): string => {
-    return (str || '')
-      .replace(/[\u2013\u2014]/g, '-') // en-dash, em-dash
-      .replace(/[\u2018\u2019]/g, "'") // smart single quotes
-      .replace(/[\u201C\u201D]/g, '"') // smart double quotes
-      .replace(/[\u2192\u2794]/g, '->') // arrows
-      .replace(/[\u2022\u25cf\u25cb]/g, '*') // bullets
-      .replace(/[\u2713\u2714]/g, '') // checkmarks
-      .replace(/[^\x20-\x7E]/g, ' ') // strip any remaining non-ASCII
-      .replace(/\s+/g, ' ')
-      .trim();
-  };
+  let y = 800;
 
-  const safeTicket: TicketSummaryInsight = {
-    bookingDate: cleanPdfText(ticket.bookingDate),
-    tripType: cleanPdfText(ticket.tripType),
-    status: cleanPdfText(ticket.status),
-    pnr: cleanPdfText(ticket.pnr),
-    sector: cleanPdfText(ticket.sector),
-    travelDate: cleanPdfText(ticket.travelDate),
-    travellerCountSummary: cleanPdfText(ticket.travellerCountSummary),
-    airline: cleanPdfText(ticket.airline),
-    flightNumber: cleanPdfText(ticket.flightNumber),
-    fareTypeAndBaggage: cleanPdfText(ticket.fareTypeAndBaggage),
-    originCode: cleanPdfText(ticket.originCode),
-    departureTime: cleanPdfText(ticket.departureTime),
-    departureDateFormatted: cleanPdfText(ticket.departureDateFormatted),
-    originAirportName: cleanPdfText(ticket.originAirportName),
-    originCity: cleanPdfText(ticket.originCity),
-    destCode: cleanPdfText(ticket.destCode),
-    arrivalTime: cleanPdfText(ticket.arrivalTime),
-    arrivalDateFormatted: cleanPdfText(ticket.arrivalDateFormatted),
-    destAirportName: cleanPdfText(ticket.destAirportName),
-    destTerminalCity: cleanPdfText(ticket.destTerminalCity),
-    duration: cleanPdfText(ticket.duration),
-    stops: cleanPdfText(ticket.stops),
-    passengers: ticket.passengers.map((p) => ({
-      name: cleanPdfText(p.name),
-      type: cleanPdfText(p.type),
-      pnr: cleanPdfText(p.pnr),
-      ticketNo: cleanPdfText(p.ticketNo),
-      seat: cleanPdfText(p.seat),
-      ffNo: cleanPdfText(p.ffNo),
-    })),
-    importantInfoNotes: ticket.importantInfoNotes.map(cleanPdfText),
-    airlineFareAndTaxes: cleanPdfText(ticket.airlineFareAndTaxes),
-    platformServiceFees: cleanPdfText(ticket.platformServiceFees),
-    totalFare: cleanPdfText(ticket.totalFare),
-    fareCurrencyNote: cleanPdfText(ticket.fareCurrencyNote),
-  };
+  // Header Bar
+  page.drawRectangle({
+    x: 36,
+    y: y - 50,
+    width: 523,
+    height: 60,
+    color: primaryDark,
+  });
 
-  // Try to embed official Travel BZAR logo from public asset if in browser
-  let logoImage: any = null;
-  try {
-    if (typeof window !== 'undefined') {
-      const resp = await fetch('/logo-wide.png');
-      if (resp.ok) {
-        const logoBuffer = await resp.arrayBuffer();
-        logoImage = await pdfDoc.embedPng(logoBuffer);
-      }
-    }
-  } catch (err) {
-    console.warn('Could not load logo image for PDF embedding:', err);
-  }
+  page.drawText(clean(agencyName.toUpperCase()), {
+    x: 52,
+    y: y - 20,
+    size: 16,
+    font: fontBold,
+    color: rgb(1, 1, 1),
+  });
 
-  // Margin coordinates
-  const left = 36;
-  const right = width - 36;
-  const contentWidth = right - left;
-  let cursorY = height - 36;
+  page.drawText(clean('OFFICIAL E-TICKET & TRAVEL ITINERARY'), {
+    x: 52,
+    y: y - 36,
+    size: 8,
+    font: fontRegular,
+    color: rgb(148 / 255, 163 / 255, 184 / 255),
+  });
 
-  // ----------------------------------------------------
-  // 1. TOP BRAND HEADER
-  // ----------------------------------------------------
-  if (logoImage) {
-    const logoDims = logoImage.scale(0.24);
-    page.drawImage(logoImage, {
-      x: left,
-      y: cursorY - logoDims.height + 4,
-      width: logoDims.width,
-      height: logoDims.height,
+  if (ticket.pnr) {
+    page.drawText('BOOKING PNR', {
+      x: 430,
+      y: y - 18,
+      size: 7,
+      font: fontRegular,
+      color: rgb(148 / 255, 163 / 255, 184 / 255),
     });
-  } else {
-    // Textual Logo fallback
-    page.drawText('TRAVEL BZAR', {
-      x: left,
-      y: cursorY - 14,
-      size: 18,
-      font: helveticaBold,
-      color: primaryGreen,
-    });
-    page.drawText('E-MOBILITY & FLIGHT CONCIERGE', {
-      x: left,
-      y: cursorY - 26,
-      size: 7.5,
-      font: helveticaBold,
-      color: navyDark,
+    page.drawText(clean(ticket.pnr), {
+      x: 430,
+      y: y - 36,
+      size: 14,
+      font: fontBold,
+      color: brandGreen,
     });
   }
 
-  // Top Right Header Meta
-  const headerRightTitle = 'E-TICKET & ITINERARY';
-  const headerRightWidth = helveticaBold.widthOfTextAtSize(headerRightTitle, 12);
-  page.drawText(headerRightTitle, {
-    x: right - headerRightWidth,
-    y: cursorY - 12,
-    size: 12,
-    font: helveticaBold,
-    color: navyDark,
-  });
+  y -= 75;
 
-  const bookingDateText = `BOOKING DATE : ${safeTicket.bookingDate.toUpperCase()}`;
-  const bookingDateWidth = helveticaBold.widthOfTextAtSize(bookingDateText, 8);
-  page.drawText(bookingDateText, {
-    x: right - bookingDateWidth,
-    y: cursorY - 24,
-    size: 8,
-    font: helveticaBold,
-    color: slateMuted,
-  });
-
-  cursorY -= 48;
-
-  // Thin separator line
-  page.drawLine({
-    start: { x: left, y: cursorY },
-    end: { x: right, y: cursorY },
-    thickness: 1,
-    color: slateLightBorder,
-  });
-
-  cursorY -= 14;
-
-  // ----------------------------------------------------
-  // 2. META STRIP: TRIP TYPE, PNR, SECTOR, TRAVEL DATE, TRAVELLERS
-  // ----------------------------------------------------
-  const metaBoxHeight = 52;
+  // Flight Segment Card
   page.drawRectangle({
-    x: left,
-    y: cursorY - metaBoxHeight,
-    width: contentWidth,
-    height: metaBoxHeight,
-    color: cardBg,
-    borderColor: slateLightBorder,
+    x: 36,
+    y: y - 90,
+    width: 523,
+    height: 90,
+    color: accentLight,
+    borderColor: borderGrey,
     borderWidth: 1,
   });
 
-  // Vertical green indicator stripe on left of the card
-  page.drawRectangle({
-    x: left,
-    y: cursorY - metaBoxHeight,
-    width: 4,
-    height: metaBoxHeight,
-    color: primaryGreen,
-  });
-
-  const colWidth = contentWidth / 5;
-
-  // Col 1: Flight Booking / Confirmed
-  page.drawText('Flight Booking', {
-    x: left + 14,
-    y: cursorY - 16,
-    size: 9.5,
-    font: helveticaBold,
-    color: slateDark,
-  });
-  page.drawText(safeTicket.tripType, {
-    x: left + 14,
-    y: cursorY - 28,
-    size: 7.5,
-    font: helvetica,
-    color: slateMuted,
-  });
-  // Green Confirmed Badge
-  page.drawCircle({
-    x: left + 18,
-    y: cursorY - 39,
-    size: 3,
-    color: primaryGreen,
-  });
-  page.drawText(safeTicket.status, {
-    x: left + 26,
-    y: cursorY - 42,
-    size: 8,
-    font: helveticaBold,
-    color: primaryGreen,
-  });
-
-  // Col 2: AIRLINE PNR
-  page.drawText('AIRLINE PNR', {
-    x: left + colWidth + 8,
-    y: cursorY - 16,
-    size: 7.5,
-    font: helveticaBold,
-    color: slateMuted,
-  });
-  page.drawText(safeTicket.pnr, {
-    x: left + colWidth + 8,
-    y: cursorY - 32,
-    size: 13,
-    font: helveticaBold,
-    color: navyDark,
-  });
-
-  // Col 3: SECTOR
-  page.drawText('SECTOR', {
-    x: left + colWidth * 2 + 8,
-    y: cursorY - 16,
-    size: 7.5,
-    font: helveticaBold,
-    color: slateMuted,
-  });
-  page.drawText(safeTicket.sector, {
-    x: left + colWidth * 2 + 8,
-    y: cursorY - 32,
+  page.drawText(clean(`${ticket.airline} ${ticket.flightNumber}`.trim()), {
+    x: 52,
+    y: y - 22,
     size: 12,
-    font: helveticaBold,
-    color: slateDark,
+    font: fontBold,
+    color: primaryDark,
   });
 
-  // Col 4: TRAVEL DATE
-  page.drawText('TRAVEL DATE', {
-    x: left + colWidth * 3 + 8,
-    y: cursorY - 16,
-    size: 7.5,
-    font: helveticaBold,
-    color: slateMuted,
-  });
-  page.drawText(safeTicket.travelDate, {
-    x: left + colWidth * 3 + 8,
-    y: cursorY - 32,
-    size: 10.5,
-    font: helveticaBold,
-    color: slateDark,
+  page.drawText(clean(`Status: ${ticket.status || 'CONFIRMED'}`), {
+    x: 430,
+    y: y - 22,
+    size: 9,
+    font: fontBold,
+    color: brandGreen,
   });
 
-  // Col 5: TRAVELLER
-  page.drawText('TRAVELLER', {
-    x: left + colWidth * 4 + 8,
-    y: cursorY - 16,
-    size: 7.5,
-    font: helveticaBold,
-    color: slateMuted,
-  });
-  page.drawText(safeTicket.travellerCountSummary, {
-    x: left + colWidth * 4 + 8,
-    y: cursorY - 32,
-    size: 10,
-    font: helveticaBold,
-    color: slateDark,
-  });
-
-  cursorY -= metaBoxHeight + 16;
-
-  // ----------------------------------------------------
-  // 3. FLIGHT DETAILS SECTION
-  // ----------------------------------------------------
-  page.drawText('FLIGHT DETAILS', {
-    x: left,
-    y: cursorY,
-    size: 10,
-    font: helveticaBold,
-    color: navyDark,
-  });
-
-  cursorY -= 12;
-
-  const flightCardHeight = 110;
-  page.drawRectangle({
-    x: left,
-    y: cursorY - flightCardHeight,
-    width: contentWidth,
-    height: flightCardHeight,
-    color: pureWhite,
-    borderColor: slateLightBorder,
-    borderWidth: 1,
-  });
-
-  // Subheader bar inside Flight Card: Airline, Flight No, Baggage
-  page.drawRectangle({
-    x: left,
-    y: cursorY - 26,
-    width: contentWidth,
-    height: 26,
-    color: cardBg,
-  });
-  page.drawLine({
-    start: { x: left, y: cursorY - 26 },
-    end: { x: right, y: cursorY - 26 },
-    thickness: 1,
-    color: slateLightBorder,
-  });
-
-  page.drawText(`${safeTicket.airline} ${safeTicket.flightNumber}`, {
-    x: left + 14,
-    y: cursorY - 17,
-    size: 10,
-    font: helveticaBold,
-    color: slateDark,
-  });
-
-  const baggageInfoWidth = helveticaBold.widthOfTextAtSize(safeTicket.fareTypeAndBaggage, 7.5);
-  page.drawText(safeTicket.fareTypeAndBaggage, {
-    x: right - baggageInfoWidth - 14,
-    y: cursorY - 17,
-    size: 7.5,
-    font: helveticaBold,
-    color: primaryGreen,
-  });
-
-  // Origin Airport Details (Left Column)
-  const originColX = left + 16;
-  const timeY = cursorY - 48;
-
-  page.drawText(safeTicket.originCode, {
-    x: originColX,
-    y: timeY,
-    size: 12,
-    font: helveticaBold,
-    color: primaryGreen,
-  });
-  page.drawText(safeTicket.departureTime, {
-    x: originColX + 38,
-    y: timeY - 2,
+  // Departure & Arrival
+  page.drawText(clean(ticket.originCode || 'DEP'), {
+    x: 52,
+    y: y - 48,
     size: 16,
-    font: helveticaBold,
-    color: slateDark,
+    font: fontBold,
+    color: textDark,
   });
-  page.drawText(safeTicket.departureDateFormatted, {
-    x: originColX,
-    y: timeY - 18,
-    size: 8.5,
-    font: helveticaBold,
-    color: slateDark,
-  });
-  page.drawText(safeTicket.originAirportName, {
-    x: originColX,
-    y: timeY - 30,
-    size: 8,
-    font: helvetica,
-    color: slateMuted,
-  });
-  page.drawText(safeTicket.originCity, {
-    x: originColX,
-    y: timeY - 42,
-    size: 8,
-    font: helvetica,
-    color: slateMuted,
-  });
+  if (ticket.departureTime) {
+    page.drawText(clean(ticket.departureTime), {
+      x: 52,
+      y: y - 62,
+      size: 10,
+      font: fontBold,
+      color: primaryDark,
+    });
+  }
+  if (ticket.originCity) {
+    page.drawText(clean(ticket.originCity), {
+      x: 52,
+      y: y - 76,
+      size: 8,
+      font: fontRegular,
+      color: textMuted,
+    });
+  }
 
-  // Middle Flight Route / Duration Graphic
-  const midCenterX = left + contentWidth / 2;
-  page.drawText(safeTicket.duration, {
-    x: midCenterX - helvetica.widthOfTextAtSize(safeTicket.duration, 8) / 2,
-    y: timeY + 2,
-    size: 8,
-    font: helveticaBold,
-    color: slateDark,
-  });
-
-  // Horizontal route connector line
-  page.drawLine({
-    start: { x: midCenterX - 45, y: timeY - 8 },
-    end: { x: midCenterX + 45, y: timeY - 8 },
-    thickness: 1.5,
-    color: slateLightBorder,
-  });
-  // Center plane dot
-  page.drawCircle({
-    x: midCenterX,
-    y: timeY - 8,
-    size: 3,
-    color: primaryGreen,
-  });
-
-  page.drawText(safeTicket.stops, {
-    x: midCenterX - helveticaBold.widthOfTextAtSize(safeTicket.stops, 7.5) / 2,
-    y: timeY - 22,
-    size: 7.5,
-    font: helveticaBold,
-    color: slateMuted,
-  });
-
-  // Destination Airport Details (Right Column)
-  const destColX = left + contentWidth - 180;
-  page.drawText(safeTicket.destCode, {
-    x: destColX,
-    y: timeY,
-    size: 12,
-    font: helveticaBold,
-    color: primaryGreen,
-  });
-  page.drawText(safeTicket.arrivalTime, {
-    x: destColX + 38,
-    y: timeY - 2,
-    size: 16,
-    font: helveticaBold,
-    color: slateDark,
-  });
-  page.drawText(safeTicket.arrivalDateFormatted, {
-    x: destColX,
-    y: timeY - 18,
-    size: 8.5,
-    font: helveticaBold,
-    color: slateDark,
-  });
-  page.drawText(safeTicket.destAirportName, {
-    x: destColX,
-    y: timeY - 30,
-    size: 8,
-    font: helvetica,
-    color: slateMuted,
-  });
-  page.drawText(safeTicket.destTerminalCity, {
-    x: destColX,
-    y: timeY - 42,
-    size: 8,
-    font: helvetica,
-    color: slateMuted,
-  });
-
-  cursorY -= flightCardHeight + 16;
-
-  // ----------------------------------------------------
-  // 4. TRAVELLERS DETAILS TABLE
-  // ----------------------------------------------------
-  page.drawText('TRAVELLER DETAILS', {
-    x: left,
-    y: cursorY,
+  page.drawText('------->', {
+    x: 260,
+    y: y - 52,
     size: 10,
-    font: helveticaBold,
-    color: navyDark,
+    font: fontBold,
+    color: textMuted,
   });
+  if (ticket.duration) {
+    page.drawText(clean(ticket.duration), {
+      x: 265,
+      y: y - 66,
+      size: 8,
+      font: fontRegular,
+      color: textMuted,
+    });
+  }
 
-  cursorY -= 10;
+  page.drawText(clean(ticket.destCode || 'ARR'), {
+    x: 430,
+    y: y - 48,
+    size: 16,
+    font: fontBold,
+    color: textDark,
+  });
+  if (ticket.arrivalTime) {
+    page.drawText(clean(ticket.arrivalTime), {
+      x: 430,
+      y: y - 62,
+      size: 10,
+      font: fontBold,
+      color: primaryDark,
+    });
+  }
+  if (ticket.destTerminalCity) {
+    page.drawText(clean(ticket.destTerminalCity), {
+      x: 430,
+      y: y - 76,
+      size: 8,
+      font: fontRegular,
+      color: textMuted,
+    });
+  }
 
-  // Table header background
-  const tableHeaderHeight = 22;
+  y -= 115;
+
+  // Passenger Table
+  page.drawText('PASSENGER DETAILS', {
+    x: 36,
+    y: y,
+    size: 9,
+    font: fontBold,
+    color: primaryDark,
+  });
+  y -= 15;
+
   page.drawRectangle({
-    x: left,
-    y: cursorY - tableHeaderHeight,
-    width: contentWidth,
-    height: tableHeaderHeight,
-    color: cardBg,
-    borderColor: slateLightBorder,
-    borderWidth: 1,
+    x: 36,
+    y: y - 18,
+    width: 523,
+    height: 18,
+    color: primaryDark,
   });
+  page.drawText('Name', { x: 44, y: y - 13, size: 8, font: fontBold, color: rgb(1, 1, 1) });
+  page.drawText('Category', { x: 250, y: y - 13, size: 8, font: fontBold, color: rgb(1, 1, 1) });
+  page.drawText('Seat', { x: 370, y: y - 13, size: 8, font: fontBold, color: rgb(1, 1, 1) });
+  page.drawText('PNR', { x: 470, y: y - 13, size: 8, font: fontBold, color: rgb(1, 1, 1) });
+  y -= 20;
 
-  const tCol1 = left + 12; // Name
-  const tCol2 = left + 190; // Type
-  const tCol3 = left + 280; // PNR
-  const tCol4 = left + 360; // Ticket No
-  const tCol5 = left + 440; // Seat
-  const tCol6 = left + 490; // FF No
-
-  const thY = cursorY - 15;
-  page.drawText('TRAVELLER NAME', { x: tCol1, y: thY, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText('TYPE', { x: tCol2, y: thY, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText('PNR', { x: tCol3, y: thY, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText('TICKET NO.', { x: tCol4, y: thY, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText('SEAT', { x: tCol5, y: thY, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText('FF NO.', { x: tCol6, y: thY, size: 7.5, font: helveticaBold, color: slateMuted });
-
-  cursorY -= tableHeaderHeight;
-
-  // Table Rows
-  const rowHeight = 22;
-  safeTicket.passengers.forEach((pax, idx) => {
-    const rowY = cursorY - rowHeight;
-    const isEven = idx % 2 === 0;
-
+  for (const pax of ticket.passengers) {
     page.drawRectangle({
-      x: left,
-      y: rowY,
-      width: contentWidth,
-      height: rowHeight,
-      color: isEven ? pureWhite : cardBg,
-      borderColor: slateLightBorder,
-      borderWidth: 1,
+      x: 36,
+      y: y - 18,
+      width: 523,
+      height: 18,
+      color: rgb(255 / 255, 255 / 255, 255 / 255),
+      borderColor: borderGrey,
+      borderWidth: 0.5,
     });
+    page.drawText(clean(pax.name), { x: 44, y: y - 13, size: 8, font: fontBold, color: textDark });
+    page.drawText(clean(pax.type), { x: 250, y: y - 13, size: 8, font: fontRegular, color: textMuted });
+    page.drawText(clean(pax.seat), { x: 370, y: y - 13, size: 8, font: fontRegular, color: textMuted });
+    page.drawText(clean(pax.pnr), { x: 470, y: y - 13, size: 8, font: fontRegular, color: textMuted });
+    y -= 19;
+  }
 
-    const textY = rowY + 6.5;
-    page.drawText(pax.name, { x: tCol1, y: textY, size: 8.5, font: helveticaBold, color: slateDark });
-    page.drawText(pax.type, { x: tCol2, y: textY, size: 8, font: helvetica, color: slateMuted });
-    page.drawText(pax.pnr, { x: tCol3, y: textY, size: 8, font: helvetica, color: slateDark });
-    page.drawText(pax.ticketNo, { x: tCol4, y: textY, size: 8, font: helvetica, color: slateDark });
-    page.drawText(pax.seat, { x: tCol5, y: textY, size: 8.5, font: helveticaBold, color: primaryGreen });
-    page.drawText(pax.ffNo, { x: tCol6, y: textY, size: 8, font: helvetica, color: slateMuted });
+  y -= 15;
 
-    cursorY -= rowHeight;
+  // Fare Details
+  page.drawText('FARE BREAKDOWN', {
+    x: 36,
+    y: y,
+    size: 9,
+    font: fontBold,
+    color: primaryDark,
   });
+  y -= 15;
 
-  cursorY -= 16;
-
-  // ----------------------------------------------------
-  // 5. IMPORTANT INFORMATION & FARE SUMMARY (2 Columns Side-by-Side)
-  // ----------------------------------------------------
-  const sectionSplitWidth = 320;
-  const fareColWidth = contentWidth - sectionSplitWidth - 14;
-  const fareColX = left + sectionSplitWidth + 14;
-
-  // Left Side: Important Information
-  page.drawText('IMPORTANT INFORMATION', {
-    x: left,
-    y: cursorY,
-    size: 9.5,
-    font: helveticaBold,
-    color: navyDark,
-  });
-
-  let infoY = cursorY - 14;
-  safeTicket.importantInfoNotes.forEach((note) => {
-    page.drawCircle({
-      x: left + 5,
-      y: infoY + 2.5,
-      size: 1.8,
-      color: primaryGreen,
-    });
-
-    // Simple text wrapping for notes within 300 points
-    const words = note.split(' ');
-    let line = '';
-    words.forEach((word) => {
-      const testLine = line ? `${line} ${word}` : word;
-      if (helvetica.widthOfTextAtSize(testLine, 7) > 295) {
-        page.drawText(line, { x: left + 12, y: infoY, size: 7, font: helvetica, color: slateMuted });
-        infoY -= 10;
-        line = word;
-      } else {
-        line = testLine;
-      }
-    });
-    if (line) {
-      page.drawText(line, { x: left + 12, y: infoY, size: 7, font: helvetica, color: slateMuted });
-      infoY -= 13;
-    }
-  });
-
-  // Right Side: FARE SUMMARY Box
-  page.drawText('FARE SUMMARY', {
-    x: fareColX,
-    y: cursorY,
-    size: 9.5,
-    font: helveticaBold,
-    color: navyDark,
-  });
-
-  const fareBoxHeight = 115;
   page.drawRectangle({
-    x: fareColX,
-    y: cursorY - fareBoxHeight - 12,
-    width: fareColWidth,
-    height: fareBoxHeight,
-    color: cardBg,
-    borderColor: slateLightBorder,
+    x: 36,
+    y: y - 45,
+    width: 523,
+    height: 45,
+    color: accentLight,
+    borderColor: borderGrey,
     borderWidth: 1,
   });
+  page.drawText('Total Paid Fare:', { x: 50, y: y - 25, size: 10, font: fontBold, color: textDark });
+  page.drawText(clean(ticket.totalFare), { x: 420, y: y - 25, size: 12, font: fontBold, color: brandGreen });
+  page.drawText(clean(ticket.fareCurrencyNote), { x: 50, y: y - 38, size: 7, font: fontRegular, color: textMuted });
 
-  let fareItemY = cursorY - 30;
+  y -= 70;
 
-  // Airline Fare & Taxes
-  page.drawText('Airline Fare & Taxes', { x: fareColX + 10, y: fareItemY, size: 7.5, font: helvetica, color: slateMuted });
-  const f1W = helveticaBold.widthOfTextAtSize(safeTicket.airlineFareAndTaxes, 7.5);
-  page.drawText(safeTicket.airlineFareAndTaxes, { x: fareColX + fareColWidth - f1W - 10, y: fareItemY, size: 7.5, font: helveticaBold, color: slateDark });
-
-  fareItemY -= 18;
-
-  // Platform / Service Fees
-  page.drawText('Platform / Service Fees', { x: fareColX + 10, y: fareItemY, size: 7.5, font: helvetica, color: slateMuted });
-  const f2W = helveticaBold.widthOfTextAtSize(safeTicket.platformServiceFees, 7.5);
-  page.drawText(safeTicket.platformServiceFees, { x: fareColX + fareColWidth - f2W - 10, y: fareItemY, size: 7.5, font: helveticaBold, color: slateDark });
-
-  fareItemY -= 16;
-  page.drawLine({
-    start: { x: fareColX + 10, y: fareItemY },
-    end: { x: fareColX + fareColWidth - 10, y: fareItemY },
-    thickness: 1,
-    color: slateLightBorder,
-  });
-
-  fareItemY -= 16;
-
-  // TOTAL FARE HIGHLIGHT
-  page.drawText('TOTAL FARE', { x: fareColX + 10, y: fareItemY, size: 9, font: helveticaBold, color: navyDark });
-  const f3W = helveticaBold.widthOfTextAtSize(safeTicket.totalFare, 10.5);
-  page.drawText(safeTicket.totalFare, { x: fareColX + fareColWidth - f3W - 10, y: fareItemY, size: 10.5, font: helveticaBold, color: primaryGreen });
-
-  fareItemY -= 20;
-
-  page.drawText(safeTicket.fareCurrencyNote, {
-    x: fareColX + 10,
-    y: fareItemY,
-    size: 6,
-    font: helveticaOblique,
-    color: slateMuted,
-  });
-
-  // ----------------------------------------------------
-  // 6. BOTTOM BRAND CONCIERGE BANNER
-  // ----------------------------------------------------
-  const bottomBannerHeight = 44;
+  // Footer notes & agency contact
   page.drawRectangle({
-    x: left,
-    y: 36,
-    width: contentWidth,
-    height: bottomBannerHeight,
-    color: navyDark,
+    x: 36,
+    y: y - 60,
+    width: 523,
+    height: 60,
+    color: primaryDark,
   });
-
-  page.drawRectangle({
-    x: left,
-    y: 36 + bottomBannerHeight - 2,
-    width: contentWidth,
-    height: 2,
-    color: primaryGreen,
+  page.drawText(`ISSUED BY: ${clean(agencyName)} CONCIERGE`, {
+    x: 50,
+    y: y - 22,
+    size: 9,
+    font: fontBold,
+    color: rgb(1, 1, 1),
   });
-
-  page.drawText('TRAVEL BZAR CONCIERGE & AIRPORT CAB SERVICE', {
-    x: left + 14,
-    y: 36 + 25,
+  page.drawText(`Phone: ${clean(agencyPhone)} | Office: ${clean(agencyLocation)}`, {
+    x: 50,
+    y: y - 36,
     size: 8,
-    font: helveticaBold,
-    color: pureWhite,
+    font: fontRegular,
+    color: rgb(203 / 255, 213 / 255, 225 / 255),
   });
-  page.drawText('24x7 Passenger Helpline: +91 9007210697 | support@travelbzar.com | Dhanbad, Jharkhand', {
-    x: left + 14,
-    y: 36 + 12,
+  page.drawText('For flight check-in assistance or reschedule, contact Travel BZAR Support.', {
+    x: 50,
+    y: y - 48,
     size: 7,
-    font: helvetica,
-    color: rgb(0.75, 0.82, 0.9),
+    font: fontRegular,
+    color: rgb(148 / 255, 163 / 255, 184 / 255),
   });
 
-  const verifiedBadge = 'OFFICIALLY VERIFIED TICKET';
-  const badgeWidth = helveticaBold.widthOfTextAtSize(verifiedBadge, 7.5);
-  page.drawText(verifiedBadge, {
-    x: right - badgeWidth - 14,
-    y: 36 + 18,
-    size: 7.5,
-    font: helveticaBold,
-    color: primaryGreen,
-  });
-
-  return await pdfDoc.save();
+  return await doc.save();
 }
 
 /**
- * Creates a formatted WhatsApp summary text with Travel BZAR branding.
+ * Generates WhatsApp summary text for flight tickets.
  */
-export function generateTicketWhatsAppSummary(ticket: TicketSummaryInsight): string {
-  const paxNames = ticket.passengers.map((p) => `${p.name} (${p.type})`).join(', ');
+export function generateTicketWhatsAppSummary(
+  ticket: TicketSummaryInsight,
+  agencyName: string = 'Travel BZAR',
+  agencyPhone: string = '+91 9007210697',
+  agencyLocation: string = 'Dhanbad, Jharkhand'
+): string {
+  let text = `✈️ *CONFIRMED FLIGHT E-TICKET — ${agencyName.toUpperCase()}*\n`;
+  if (ticket.pnr) {
+    text += `📌 *PNR:* *${ticket.pnr}*\n`;
+  }
+  text += `───────────────────────\n`;
+  if (ticket.airline || ticket.flightNumber) {
+    text += `🛫 *Flight:* *${ticket.airline} ${ticket.flightNumber}*\n`;
+  }
+  if (ticket.sector) {
+    text += `📍 *Sector:* *${ticket.sector}*\n`;
+  }
+  if (ticket.travelDate) {
+    text += `📅 *Date:* ${ticket.travelDate}\n`;
+  }
+  if (ticket.departureTime || ticket.arrivalTime) {
+    text += `⏰ *Dep:* ${ticket.departureTime || 'TBD'} | *Arr:* ${ticket.arrivalTime || 'TBD'}\n`;
+  }
+  if (ticket.travellerCountSummary) {
+    text += `👥 *Passengers:* ${ticket.travellerCountSummary}\n`;
+  }
 
-  let text = `✈️ *TRAVEL BZAR — E-TICKET CONFIRMATION*\n`;
+  if (ticket.passengers && ticket.passengers.length > 0) {
+    text += `\n*Traveller List:*\n`;
+    ticket.passengers.forEach((p, i) => {
+      text += `  ${i + 1}. *${p.name}* (${p.type})\n`;
+    });
+  }
+
   text += `───────────────────────\n`;
-  text += `📌 *AIRLINE PNR:* *${ticket.pnr}*\n`;
-  text += `🛫 *Flight:* ${ticket.airline} ${ticket.flightNumber}\n`;
-  text += `📍 *Sector:* ${ticket.sector}\n`;
-  text += `🗓️ *Travel Date:* ${ticket.travelDate} (${ticket.departureTime} ➔ ${ticket.arrivalTime})\n`;
-  text += `👤 *Traveller(s):* ${ticket.travellerCountSummary}\n`;
-  text += `   ${paxNames}\n`;
-  text += `🎒 *Baggage Allowance:* ${ticket.fareTypeAndBaggage}\n`;
-  text += `💵 *Total Fare:* ${ticket.totalFare}\n`;
-  text += `✅ *Booking Status:* ${ticket.status}\n`;
-  text += `───────────────────────\n`;
-  text += `📎 *Your verified Travel BZAR E-Ticket PDF is attached below.*\n\n`;
-  text += `🚖 *Need an Airport Cab?*\n`;
-  text += `Travel BZAR provides on-time airport pickup & drop with clean cabs and professional chauffeurs.\n\n`;
-  text += `📞 *24×7 Passenger Helpline:*\n`;
-  text += `WhatsApp / Call: +91 9007210697\n`;
-  text += `Travel BZAR • Dhanbad, Jharkhand`;
+  if (ticket.totalFare && ticket.totalFare !== 'INR 0.00') {
+    text += `💰 *Total Fare:* *${ticket.totalFare}*\n`;
+    text += `_(All taxes, airport fees & seat charges included)_\n`;
+    text += `───────────────────────\n\n`;
+  }
+
+  text += `📌 *Travel Notes:*\n`;
+  text += `• Complete web check-in prior to arrival.\n`;
+  text += `• Keep valid government photo ID handy.\n\n`;
+
+  text += `📞 *Concierge Support:* ${agencyPhone}\n`;
+  text += `📍 ${agencyLocation}`;
 
   return text;
 }

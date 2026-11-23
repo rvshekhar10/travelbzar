@@ -25,6 +25,7 @@ import {
   Hotel,
   Sliders,
   FileText,
+  Bot,
 } from 'lucide-react';
 
 export const MobileBottomNav: React.FC = () => {
@@ -140,6 +141,13 @@ export const MobileBottomNav: React.FC = () => {
         desc: 'Upload unbranded PNR ticket and stamp Travel BZAR branding',
         badgeText: 'PDF',
         icon: FileText,
+      },
+      {
+        href: '/owner/tools/ai-settings',
+        label: 'AI OCR Settings',
+        desc: 'Configure OpenRouter & Nemotron AI models for vision reading',
+        badgeText: 'AI',
+        icon: Bot,
       },
     ];
 

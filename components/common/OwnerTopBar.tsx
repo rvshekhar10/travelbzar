@@ -25,6 +25,7 @@ import {
   Hotel,
   Sliders,
   FileText,
+  Bot,
 } from 'lucide-react';
 
 export const OwnerTopBar: React.FC = () => {
@@ -86,6 +87,12 @@ export const OwnerTopBar: React.FC = () => {
       label: 'Branded Ticket PDF',
       badgeText: 'PDF',
       icon: FileText,
+    },
+    {
+      href: '/owner/tools/ai-settings',
+      label: 'AI OCR Settings',
+      badgeText: 'AI',
+      icon: Bot,
     },
   ];
 

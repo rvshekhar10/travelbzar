@@ -1,0 +1,254 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { extractTextFromPdfStreamBuffer } from '@/services/ticketBrandingService';
+
+export const dynamic = 'force-dynamic';
+
+interface AIRequestPayload {
+  mode: 'flight' | 'hotel' | 'ticket';
+  provider?: string;
+  model?: string;
+  apiKey?: string;
+  customEndpoint?: string;
+  imageBase64?: string;
+  mimeType?: string;
+  extractedPdfText?: string;
+  subType?: 'customer' | 'agent';
+}
+
+const FLIGHT_SYSTEM_PROMPT = `You are an expert OCR & travel data extraction AI for travel agency Travel BZAR.
+You receive screenshots of flight search engines (MakeMyTrip Partner, EaseMyTrip, IndiGo agent, etc.) or raw OCR text.
+Your job is to extract trip route and flight option tiers accurately into strictly valid JSON.
+
+JSON schema:
+{
+  "trip": {
+    "tripType": "one-way" | "return",
+    "fromCity": string, // e.g. "Mumbai" or "BOM"
+    "toCity": string, // e.g. "Durgapur" or "RDP"
+    "departDate": string, // e.g. "05 Feb 2027"
+    "returnDate": string | null,
+    "passengerCount": number, // e.g. 1
+    "cabinClass": "Economy" | "Premium Economy" | "Business"
+  },
+  "flights": [
+    {
+      "airline": string, // e.g. "IndiGo"
+      "flightNumber": string, // e.g. "6E 5241"
+      "departureTime": string, // e.g. "17:10"
+      "arrivalTime": string, // e.g. "19:40"
+      "duration": string, // e.g. "2h 30m"
+      "stops": "Non-stop" | "1 Stop" | string,
+      "baseFare": number, // e.g. 21333
+      "offerPrice": number, // e.g. 21301
+      "fareCategory": "value" | "sme" | "flex" | "classic",
+      "cabinBaggage": string, // e.g. "7 Kg"
+      "checkInBaggage": string, // e.g. "15 Kg"
+      "mealIncluded": boolean,
+      "seatIncluded": boolean
+    }
+  ]
+}
+
+Return ONLY the raw JSON object, without backticks or markdown preamble.`;
+
+const HOTEL_SYSTEM_PROMPT = `You are an expert travel agency OCR AI for Travel BZAR.
+Extract hotel booking and pricing information from MMT customer app or agent portal screenshots/text into strictly valid JSON.
+
+JSON schema:
+{
+  "hotelName": string, // e.g. "Welcomhotel by ITC Hotels, Dwarka, New Delhi"
+  "starRating": string, // e.g. "5 Star Luxury Hotel"
+  "location": string, // e.g. "Sector 10 Dwarka, Delhi"
+  "checkInDate": string, // e.g. "11 Nov 2026, Wed"
+  "checkInTime": string, // e.g. "3:00 PM"
+  "checkOutDate": string, // e.g. "12 Nov 2026, Thu"
+  "checkOutTime": string, // e.g. "12:00 PM"
+  "nights": number, // e.g. 1
+  "guestSummary": string, // e.g. "2 Adults • 1 Room"
+  "adultsCount": number, // e.g. 2
+  "roomsCount": number, // e.g. 1
+  "roomType": string, // e.g. "Deluxe Room Double"
+  "mealPlan": string, // e.g. "Room with Breakfast"
+  "inclusions": string[], // e.g. ["Room with Breakfast", "20% off on session of Spa"]
+  "customerAppPrice": number, // e.g. 6321
+  "agentAppPrice": number // e.g. 6003
+}
+
+Return ONLY the raw JSON object, without markdown fence or commentary.`;
+
+const TICKET_SYSTEM_PROMPT = `You are an expert airline ticket parser AI for Travel BZAR.
+You receive decoded PDF text or e-ticket contents from Indian domestic/international airlines (IndiGo, Air India, Akasa, SpiceJet, etc.).
+Extract all itinerary details and passengers into strictly valid JSON.
+
+JSON schema:
+{
+  "bookingDate": string, // e.g. "20 Aug 2026"
+  "tripType": string, // "ONE WAY · DOMESTIC"
+  "status": string, // "CONFIRMED"
+  "pnr": string, // e.g. "TCN43D"
+  "sector": string, // e.g. "IXR → DEL"
+  "travelDate": string, // e.g. "25 Aug 2026"
+  "travellerCountSummary": string, // e.g. "2 ADT + 1 INF"
+  "airline": string, // e.g. "IndiGo"
+  "flightNumber": string, // e.g. "6E – 5207"
+  "fareTypeAndBaggage": string, // e.g. "ECONOMY · PER ADULT : CHECK-IN 15 KG · CABIN 7 KG"
+  "originCode": string, // "IXR"
+  "departureTime": string, // "14:50"
+  "departureDateFormatted": string,
+  "originAirportName": string,
+  "originCity": string,
+  "destCode": string, // "DEL"
+  "arrivalTime": string, // "16:45"
+  "arrivalDateFormatted": string,
+  "destAirportName": string,
+  "destTerminalCity": string,
+  "duration": string, // "1 h 55 m"
+  "stops": string, // "NON STOP"
+  "passengers": [
+    {
+      "name": string,
+      "type": string, // "Adult (M)" | "Adult (F)" | "Child" | "Infant"
+      "pnr": string,
+      "ticketNo": string,
+      "seat": string,
+      "ffNo": string
+    }
+  ],
+  "totalFare": string // e.g. "INR 18,900.00"
+}
+
+Return ONLY the raw JSON object, without code fence or markdown.`;
+
+export async function POST(req: NextRequest) {
+  try {
+    const body: AIRequestPayload = await req.json();
+    const {
+      mode,
+      provider = 'openrouter',
+      model = 'nvidia/nemotron-4-340b-instruct:free',
+      apiKey,
+      customEndpoint = 'https://openrouter.ai/api/v1',
+      imageBase64,
+      mimeType = 'image/jpeg',
+      extractedPdfText,
+      subType,
+    } = body;
+
+    const key = apiKey || process.env.OPENROUTER_API_KEY || process.env.AI_OCR_API_KEY || '';
+
+    if (!key) {
+      return NextResponse.json(
+        {
+          error:
+            'AI API Key is missing. Please configure your OpenRouter / AI API key under "AI OCR Settings".',
+        },
+        { status: 400 }
+      );
+    }
+
+    let systemPrompt = FLIGHT_SYSTEM_PROMPT;
+    if (mode === 'hotel') systemPrompt = HOTEL_SYSTEM_PROMPT;
+    if (mode === 'ticket') systemPrompt = TICKET_SYSTEM_PROMPT;
+
+    // Build user message content: vision multimodal if image is provided, else text
+    const userContent: any[] = [];
+
+    if (imageBase64) {
+      userContent.push({
+        type: 'text',
+        text: `Please analyze this uploaded travel screenshot/document (${mode} ${subType || ''}) and extract the complete data structure into JSON according to the schema:`,
+      });
+      userContent.push({
+        type: 'image_url',
+        image_url: {
+          url: `data:${mimeType};base64,${imageBase64}`,
+        },
+      });
+    }
+
+    if (extractedPdfText) {
+      userContent.push({
+        type: 'text',
+        text: `Here is the decoded textual content of the ticket/document:\n\n${extractedPdfText}\n\nPlease extract all details into the specified JSON schema.`,
+      });
+    }
+
+    const endpoint =
+      provider === 'openrouter'
+        ? 'https://openrouter.ai/api/v1/chat/completions'
+        : customEndpoint.endsWith('/chat/completions')
+        ? customEndpoint
+        : `${customEndpoint.replace(/\/+$/, '')}/chat/completions`;
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${key}`,
+      'HTTP-Referer': 'https://travelbzar.com',
+      'X-Title': 'Travel BZAR AI OCR',
+    };
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent.length === 1 && typeof userContent[0].text === 'string' ? userContent[0].text : userContent },
+        ],
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error('AI OCR Provider HTTP Error:', res.status, errText);
+      return NextResponse.json(
+        {
+          error: `AI Provider (${model}) returned error ${res.status}: ${errText.slice(0, 300)}`,
+        },
+        { status: res.status }
+      );
+    }
+
+    const aiResponse = await res.json();
+    const rawContent = aiResponse.choices?.[0]?.message?.content || '';
+
+    // Strip any markdown code fences if model returned them
+    const cleanedJson = rawContent
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    try {
+      const parsedData = JSON.parse(cleanedJson);
+      return NextResponse.json({
+        success: true,
+        model,
+        data: parsedData,
+        rawResponse: rawContent,
+      });
+    } catch (parseErr) {
+      console.warn('Could not parse AI raw content as JSON directly:', rawContent);
+      // Fallback regex match for { ... }
+      const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        return NextResponse.json({
+          success: true,
+          model,
+          data: parsed,
+          rawResponse: rawContent,
+        });
+      }
+      throw new Error(`AI response was not valid JSON: ${rawContent.slice(0, 200)}`);
+    }
+  } catch (error: any) {
+    console.error('AI OCR processing error:', error);
+    return NextResponse.json(
+      { error: error?.message || 'Failed to extract data via AI OCR' },
+      { status: 500 }
+    );
+  }
+}

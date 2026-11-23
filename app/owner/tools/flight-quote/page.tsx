@@ -19,6 +19,7 @@ import {
   Users,
   MapPin,
   Sparkles,
+  Bot,
 } from 'lucide-react';
 import {
   MarkupSettings,
@@ -31,7 +32,8 @@ import {
   calculateQuotedFare,
   getCancellationFee,
 } from '@/services/flightQuoteService';
-import { extractFlightDataFromImageFile } from '@/services/ocrFlightService';
+import { extractFlightDataWithAI } from '@/services/aiOcrClientService';
+import { getStoredAISettings } from '@/services/aiSettingsService';
 import { generateTravelBzarQuotationPdf } from '@/services/flightQuotationPdfService';
 
 export default function FlightQuoteToolPage() {
@@ -55,6 +57,9 @@ export default function FlightQuoteToolPage() {
   // 2. Flight Options List (Starts empty - no prefilled mock data)
   const [flightOptions, setFlightOptions] = useState<ExtractedFlightOption[]>([]);
 
+  // AI OCR Power Toggle
+  const [useAIPower, setUseAIPower] = useState(true);
+
   // OCR Processing State
   const [isProcessingOcr, setIsProcessingOcr] = useState(false);
   const [ocrProgress, setOcrProgress] = useState(0);
@@ -71,6 +76,8 @@ export default function FlightQuoteToolPage() {
     async function loadSettings() {
       const s = await getStoredMarkupSettings();
       setSettings(s);
+      const ai = await getStoredAISettings();
+      setUseAIPower(ai.enabled);
     }
     loadSettings();
   }, []);
@@ -106,10 +113,10 @@ export default function FlightQuoteToolPage() {
     setImagePreviewUrl(URL.createObjectURL(file));
     setIsProcessingOcr(true);
     setOcrProgress(15);
-    setOcrStatusText('Analyzing image & route...');
+    setOcrStatusText(useAIPower ? 'Starting AI Vision OCR...' : 'Analyzing image & route...');
 
     try {
-      const parsed = await extractFlightDataFromImageFile(file, (progress, status) => {
+      const parsed = await extractFlightDataWithAI(file, useAIPower, (progress, status) => {
         setOcrProgress(progress);
         setOcrStatusText(status);
       });
@@ -263,6 +270,29 @@ export default function FlightQuoteToolPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* AI Power Toggle */}
+          <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-300 shadow-xs">
+            <button
+              type="button"
+              onClick={() => setUseAIPower(!useAIPower)}
+              className={`flex items-center gap-1.5 text-xs font-black px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                useAIPower
+                  ? 'bg-[#078A32] text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>AI Power: {useAIPower ? 'ON' : 'OFF'}</span>
+            </button>
+            <Link
+              href="/owner/tools/ai-settings"
+              title="Configure AI API & Models"
+              className="text-slate-400 hover:text-[#078A32] p-1"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
           <Link
             href="/owner/tools/markup-settings"
             className="inline-flex items-center gap-2 bg-emerald-50 hover:bg-emerald-100 text-[#078A32] border border-emerald-300 font-bold text-xs px-3.5 py-2.5 rounded-xl shadow-xs transition-all"

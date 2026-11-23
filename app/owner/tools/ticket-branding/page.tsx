@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
   FileText,
@@ -18,6 +18,7 @@ import {
   Plus,
   Trash2,
   Sliders,
+  Bot,
 } from 'lucide-react';
 import {
   TicketSummaryInsight,
@@ -26,6 +27,8 @@ import {
   generateTravelBzarBrandedPdf,
   generateTicketWhatsAppSummary,
 } from '@/services/ticketBrandingService';
+import { extractTicketInsightsWithAI } from '@/services/aiOcrClientService';
+import { getStoredAISettings } from '@/services/aiSettingsService';
 import { renderTicketToCanvas } from '@/services/ticketImageService';
 
 export default function TicketBrandingToolPage() {
@@ -35,12 +38,21 @@ export default function TicketBrandingToolPage() {
 
   // Insights State
   const [ticket, setTicket] = useState<TicketSummaryInsight | null>(null);
+  const [useAIPower, setUseAIPower] = useState(true);
   const [brandedPdfUrl, setBrandedPdfUrl] = useState<string | null>(null);
   const [brandedPdfBlob, setBrandedPdfBlob] = useState<Blob | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [showShareGuide, setShowShareGuide] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    async function init() {
+      const ai = await getStoredAISettings();
+      setUseAIPower(ai.enabled);
+    }
+    init();
+  }, []);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -56,8 +68,8 @@ export default function TicketBrandingToolPage() {
       const buffer = await file.arrayBuffer();
       setOriginalPdfBuffer(buffer);
 
-      // 1. Extract accurate insights from PDF
-      const parsed = await parsePdfTicketInsights(buffer);
+      // 1. Extract accurate insights from PDF using AI or native decompression
+      const parsed = await extractTicketInsightsWithAI(buffer, useAIPower);
       setTicket(parsed);
 
       // 2. Generate a fresh, pristine Travel BZAR branded e-ticket PDF
@@ -197,13 +209,38 @@ export default function TicketBrandingToolPage() {
           </p>
         </div>
 
-        <Link
-          href="/owner/tools/flight-quote"
-          className="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-800 border-2 border-slate-300 font-bold text-xs px-4 py-2.5 rounded-xl shadow-xs transition-all"
-        >
-          <Plane className="w-4 h-4 text-[#078A32]" />
-          <span>Switch to Flight Quote OCR</span>
-        </Link>
+        <div className="flex items-center gap-2">
+          {/* AI Power Toggle */}
+          <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-300 shadow-xs">
+            <button
+              type="button"
+              onClick={() => setUseAIPower(!useAIPower)}
+              className={`flex items-center gap-1.5 text-xs font-black px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                useAIPower
+                  ? 'bg-[#078A32] text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>AI Power: {useAIPower ? 'ON' : 'OFF'}</span>
+            </button>
+            <Link
+              href="/owner/tools/ai-settings"
+              title="Configure AI API & Models"
+              className="text-slate-400 hover:text-[#078A32] p-1"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          <Link
+            href="/owner/tools/flight-quote"
+            className="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-800 border-2 border-slate-300 font-bold text-xs px-4 py-2.5 rounded-xl shadow-xs transition-all"
+          >
+            <Plane className="w-4 h-4 text-[#078A32]" />
+            <span>Switch to Flight Quote OCR</span>
+          </Link>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

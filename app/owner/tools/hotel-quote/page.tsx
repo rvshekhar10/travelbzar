@@ -23,6 +23,7 @@ import {
   CheckCircle2,
   TrendingDown,
   ShieldCheck,
+  Bot,
 } from 'lucide-react';
 import {
   HotelBookingDetails,
@@ -32,6 +33,8 @@ import {
 } from '@/services/hotelQuoteService';
 import { generateTravelBzarHotelQuotationPdf } from '@/services/hotelQuotationPdfService';
 import { scanHotelImage, fuseDualHotelData } from '@/services/ocrHotelService';
+import { extractHotelDataWithAI } from '@/services/aiOcrClientService';
+import { getStoredAISettings } from '@/services/aiSettingsService';
 import { getStoredMarkupSettings, MarkupSettings, DEFAULT_MARKUP_SETTINGS } from '@/services/flightQuoteService';
 
 export default function HotelQuoteToolPage() {
@@ -65,6 +68,7 @@ export default function HotelQuoteToolPage() {
   const [agentImagePreview, setAgentImagePreview] = useState<string | null>(null);
   const [customerRawText, setCustomerRawText] = useState<string>('');
   const [agentRawText, setAgentRawText] = useState<string>('');
+  const [useAIPower, setUseAIPower] = useState(true);
   const [isProcessingCustomerOcr, setIsProcessingCustomerOcr] = useState(false);
   const [isProcessingAgentOcr, setIsProcessingAgentOcr] = useState(false);
 
@@ -82,6 +86,8 @@ export default function HotelQuoteToolPage() {
     async function loadSettings() {
       const s = await getStoredMarkupSettings();
       setSettings(s);
+      const ai = await getStoredAISettings();
+      setUseAIPower(ai.enabled);
     }
     loadSettings();
   }, []);
@@ -123,7 +129,11 @@ export default function HotelQuoteToolPage() {
     setIsProcessingCustomerOcr(true);
 
     try {
-      const { text: rawText } = await scanHotelImage(file, 'customer');
+      const { text: rawText, data: ocrData } = await extractHotelDataWithAI(
+        file,
+        'customer',
+        useAIPower
+      );
       setCustomerRawText(rawText);
 
       // Fuse data from this customer screenshot + any already-uploaded agent screenshot
@@ -131,7 +141,8 @@ export default function HotelQuoteToolPage() {
       setHotel((prev) => ({
         ...prev,
         ...fused,
-        customerAppPrice: fused.customerAppPrice || prev.customerAppPrice,
+        ...ocrData,
+        customerAppPrice: ocrData.customerAppPrice || fused.customerAppPrice || prev.customerAppPrice,
         agentAppPrice: prev.agentAppPrice || fused.agentAppPrice || 0,
         customerName: prev.customerName, // preserve
       }));
@@ -152,7 +163,11 @@ export default function HotelQuoteToolPage() {
     setIsProcessingAgentOcr(true);
 
     try {
-      const { text: rawText } = await scanHotelImage(file, 'agent');
+      const { text: rawText, data: ocrData } = await extractHotelDataWithAI(
+        file,
+        'agent',
+        useAIPower
+      );
       setAgentRawText(rawText);
 
       // Cross-fuse data with the customer screenshot to engineer the true details
@@ -160,8 +175,9 @@ export default function HotelQuoteToolPage() {
       setHotel((prev) => ({
         ...prev,
         ...fused,
+        ...ocrData,
         customerAppPrice: prev.customerAppPrice || fused.customerAppPrice || 0,
-        agentAppPrice: fused.agentAppPrice || prev.agentAppPrice,
+        agentAppPrice: ocrData.agentAppPrice || fused.agentAppPrice || prev.agentAppPrice,
         customerName: prev.customerName, // preserve
       }));
     } catch (err) {
@@ -243,13 +259,38 @@ export default function HotelQuoteToolPage() {
           </p>
         </div>
 
-        <Link
-          href="/owner/tools/flight-quote"
-          className="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-800 border-2 border-slate-300 font-bold text-xs px-4 py-2.5 rounded-xl shadow-xs transition-all"
-        >
-          <span>Switch to Flight Quote OCR</span>
-          &rarr;
-        </Link>
+        <div className="flex items-center gap-2">
+          {/* AI Power Toggle */}
+          <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-300 shadow-xs">
+            <button
+              type="button"
+              onClick={() => setUseAIPower(!useAIPower)}
+              className={`flex items-center gap-1.5 text-xs font-black px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                useAIPower
+                  ? 'bg-[#078A32] text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>AI Power: {useAIPower ? 'ON' : 'OFF'}</span>
+            </button>
+            <Link
+              href="/owner/tools/ai-settings"
+              title="Configure AI API & Models"
+              className="text-slate-400 hover:text-[#078A32] p-1"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          <Link
+            href="/owner/tools/flight-quote"
+            className="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-800 border-2 border-slate-300 font-bold text-xs px-4 py-2.5 rounded-xl shadow-xs transition-all"
+          >
+            <span>Switch to Flight Quote OCR</span>
+            &rarr;
+          </Link>
+        </div>
       </div>
 
       {/* 2 Portal Uploaders Side-by-Side: Customer App vs Agent Portal */}

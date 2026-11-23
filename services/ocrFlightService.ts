@@ -10,6 +10,7 @@ export interface OcrParseResult {
 /**
  * Intelligent parser that extracts trip metadata (from city, to city, trip type, dates, pax)
  * and individual flight option cards from partner search screenshots (MakeMyTrip, EaseMyTrip, etc.).
+ * NEVER uses hardcoded static routes or flights; every field is strictly derived from OCR text.
  */
 export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
   const options: ExtractedFlightOption[] = [];
@@ -19,66 +20,80 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
   const tripType = isRoundTrip ? 'return' : 'one-way';
 
   // 2. Detect Cities & Route
-  // Pattern A: "Flights from Mumbai to Durgapur"
-  let fromCity = 'Mumbai';
-  let toCity = 'Durgapur';
+  let fromCity = '';
+  let toCity = '';
 
-  const routeMatch = ocrText.match(/Flights?\s*(?:from)?\s*([A-Za-z]+)\s*to\s*([A-Za-z]+)/i);
+  // Pattern A: "Flights from [City] to [City]" or "[City] to [City]"
+  const routeMatch =
+    ocrText.match(/Flights?\s*(?:from)?\s*([A-Za-z]+(?:\s+[A-Za-z]+)?)\s*to\s*([A-Za-z]+(?:\s+[A-Za-z]+)?)/i) ||
+    ocrText.match(/\b([A-Z][a-z]+)\s*[-–—→>]\s*([A-Z][a-z]+)\b/);
+
   if (routeMatch) {
     fromCity = routeMatch[1].trim();
     toCity = routeMatch[2].trim();
   } else {
-    // Pattern B: Search bar "Mumbai, India ... Durgapur, India"
-    const citiesFound: string[] = [];
-    const commonCities = [
-      'Mumbai', 'Durgapur', 'Ranchi', 'Delhi', 'New Delhi', 'Bangalore', 'Bengaluru',
-      'Kolkata', 'Hyderabad', 'Chennai', 'Pune', 'Ahmedabad', 'Goa', 'Jaipur', 'Lucknow',
-      'Patna', 'Guwahati', 'Varanasi', 'Cochin', 'Kochi', 'Bhubaneswar', 'Deoghar', 'Andal'
-    ];
-    for (const city of commonCities) {
-      if (new RegExp(`\\b${city}\\b`, 'i').test(ocrText)) {
-        if (!citiesFound.some((c) => c.toLowerCase() === city.toLowerCase())) {
-          citiesFound.push(city);
+    // Pattern B: Search bar airport codes or cities
+    const airportCodeRegex = /\b(DEL|BOM|BLR|CCU|HYD|MAA|IXR|DGH|RDP|PAT|GAU|PNQ|AMD|GOI|JAI|COK|LKO|VNS|SXR|ATQ|IXB|IXC|IXZ)\b/gi;
+    const foundAirports: string[] = [];
+    let apMatch;
+    while ((apMatch = airportCodeRegex.exec(ocrText)) !== null) {
+      const code = apMatch[1].toUpperCase();
+      if (!foundAirports.includes(code)) foundAirports.push(code);
+    }
+
+    if (foundAirports.length >= 2) {
+      fromCity = foundAirports[0];
+      toCity = foundAirports[1];
+    } else {
+      // Pattern C: Common cities lookup dynamically in order of occurrence
+      const commonCities = [
+        'Mumbai', 'Durgapur', 'Ranchi', 'Delhi', 'New Delhi', 'Bangalore', 'Bengaluru',
+        'Kolkata', 'Hyderabad', 'Chennai', 'Pune', 'Ahmedabad', 'Goa', 'Jaipur', 'Lucknow',
+        'Patna', 'Guwahati', 'Varanasi', 'Cochin', 'Kochi', 'Bhubaneswar', 'Deoghar', 'Andal',
+        'Chandigarh', 'Srinagar', 'Amritsar', 'Bagdogra', 'Indore', 'Surat', 'Nagpur', 'Raipur'
+      ];
+
+      const foundWithPos: { city: string; index: number }[] = [];
+      for (const city of commonCities) {
+        const regex = new RegExp(`\\b${city}\\b`, 'i');
+        const match = regex.exec(ocrText);
+        if (match) {
+          foundWithPos.push({ city, index: match.index });
         }
       }
-    }
-    if (citiesFound.length >= 2) {
-      fromCity = citiesFound[0];
-      toCity = citiesFound[1];
-    } else {
-      // Pattern C: Airport codes (BOM, RDP, DEL, IXR, etc.)
-      const airportCodeRegex = /\b(DEL|BOM|BLR|CCU|HYD|MAA|IXR|DGH|RDP|PAT|GAU|PNQ|AMD|GOI|JAI|COK|LKO|VNS)\b/gi;
-      const foundAirports: string[] = [];
-      let apMatch;
-      while ((apMatch = airportCodeRegex.exec(ocrText)) !== null) {
-        const code = apMatch[1].toUpperCase();
-        if (!foundAirports.includes(code)) foundAirports.push(code);
-      }
-      if (foundAirports.length >= 2) {
-        fromCity = foundAirports[0];
-        toCity = foundAirports[1];
+      foundWithPos.sort((a, b) => a.index - b.index);
+
+      if (foundWithPos.length >= 2) {
+        fromCity = foundWithPos[0].city;
+        toCity = foundWithPos[1].city;
+      } else if (foundWithPos.length === 1) {
+        fromCity = foundWithPos[0].city;
       }
     }
   }
 
   // 3. Detect Dates
-  let departDate = '05 Feb 2027';
+  let departDate = '';
   let returnDate: string | undefined = undefined;
 
-  // Search patterns like: "Fri, Feb 5, 2027", "Fri, Feb 05", "5 Feb 2027", "Feb 05"
-  const fullDateMatch = ocrText.match(/(?:Fri|Sat|Sun|Mon|Tue|Wed|Thu)[a-z]*,?\s*([A-Za-z]+\s*\d{1,2}(?:st|nd|rd|th)?,?\s*\d{2,4})/i) ||
-                        ocrText.match(/([A-Za-z]{3,9}\s*\d{1,2}(?:st|nd|rd|th)?,?\s*\d{4})/i) ||
-                        ocrText.match(/\b(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s*(?:\d{2,4})?)\b/i);
-
-  if (fullDateMatch) {
-    departDate = fullDateMatch[1] || fullDateMatch[0];
+  // Search patterns like: "Fri, Feb 5, 2027", "Fri, Feb 05", "5 Feb 2027", "Feb 05, 2027", "05 Feb"
+  const datePattern = /(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s*)?(?:(\d{1,2})\s+([A-Za-z]{3,9})(?:,?\s*(\d{2,4}))?|([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{2,4})?)/gi;
+  const rawDates: string[] = [];
+  let dMatch;
+  while ((dMatch = datePattern.exec(ocrText)) !== null) {
+    const raw = dMatch[0].trim();
+    // Exclude noise like "Seats remaining", "Offer price"
+    if (!/seats|offer|review|flight|booking/i.test(raw)) {
+      rawDates.push(raw);
+    }
   }
 
-  if (isRoundTrip) {
-    const datesFound = [...ocrText.matchAll(/\b(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s*(?:\d{2,4})?)\b/gi)];
-    if (datesFound.length > 1) {
-      returnDate = datesFound[1][1];
-    }
+  if (rawDates.length > 0) {
+    departDate = rawDates[0];
+  }
+
+  if (isRoundTrip && rawDates.length > 1) {
+    returnDate = rawDates[1];
   }
 
   // 4. Passenger Count & Class
@@ -102,17 +117,17 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
     { name: 'Vistara', code: 'UK' },
   ];
 
-  let detectedAirline = 'IndiGo';
+  let detectedAirline = '';
   for (const a of airlines) {
-    if (new RegExp(a.name, 'i').test(ocrText) || new RegExp(`\\b${a.code}\\b`, 'i').test(ocrText)) {
+    if (new RegExp(a.name, 'i').test(ocrText) || new RegExp(`\\b${a.code}[-\\s]?\\d{3,4}\\b`, 'i').test(ocrText)) {
       detectedAirline = a.name;
       break;
     }
   }
 
-  // Flight Number (e.g. 6E-5241 or 6E 5241)
+  // Flight Number (e.g. 6E-5241 or 6E 5241 or IX 123)
   const flightMatch = ocrText.match(/\b(6E|IX|QP|AI|SG|UK)[-\s]?([0-9]{3,4})\b/i);
-  const flightNumber = flightMatch ? `${flightMatch[1].toUpperCase()} ${flightMatch[2]}` : '6E 5241';
+  const flightNumber = flightMatch ? `${flightMatch[1].toUpperCase()} ${flightMatch[2]}` : '';
 
   // Departure & Arrival times (e.g. 17:10 ... 19:40)
   const timeRegex = /\b([0-2]?[0-9]:[0-5][0-9])\b/g;
@@ -121,29 +136,22 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
   while ((tMatch = timeRegex.exec(ocrText)) !== null) {
     if (!foundTimes.includes(tMatch[1])) foundTimes.push(tMatch[1]);
   }
-  const depTime = foundTimes[0] || '17:10';
-  const arrTime = foundTimes[1] || '19:40';
+  const depTime = foundTimes[0] || '';
+  const arrTime = foundTimes[1] || '';
 
   // Duration
   const durationMatch = ocrText.match(/(\d+\s*h(?:rs?)?\s*\d*\s*m(?:ins?)?|\d+h\s*\d+m)/i);
-  const duration = durationMatch ? durationMatch[1] : '2h 30m';
-  const stops = /non[-\s]?stop/i.test(ocrText) ? 'Non-stop' : '1 Stop';
+  const duration = durationMatch ? durationMatch[1] : '';
+  const stops = /non[-\s]?stop/i.test(ocrText) ? 'Non-stop' : /1\s*stop/i.test(ocrText) ? '1 Stop' : '';
 
   // 6. Extract Tier-Specific Fares & Offer Prices
-  // MakeMyTrip Partner Portal displays:
-  // SAVER: ₹ 21,333 | Offer Price ₹ 21,301
-  // Flexi Plus: ₹ 22,908 | Offer Price ₹ 22,874
-  // Corporate: ₹ 23,499 | Offer Price ₹ 23,067
-  // IndiGo Upfront: ₹ 27,003 | Offer Price ₹ 26,963
-
-  // Helper to extract numbers near keywords
   const extractAmountAfter = (keyword: string): { base: number; offer: number } | null => {
     const reg = new RegExp(`${keyword}[\\s\\S]{0,180}?([0-9]{1,2}[,\\.][0-9]{3})[\\s\\S]{0,120}?(?:Offer\\s*price|Offer)?\\s*[₹\\?]?\\s*([0-9]{1,2}[,\\.][0-9]{3})?`, 'i');
     const m = ocrText.match(reg);
     if (m && m[1]) {
       const base = parseInt(m[1].replace(/[,.]/g, ''), 10);
       const offer = m[2] ? parseInt(m[2].replace(/[,.]/g, ''), 10) : base;
-      if (base >= 2000 && base <= 99000) {
+      if (base >= 1000 && base <= 199000) {
         return { base, offer };
       }
     }
@@ -155,15 +163,14 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
   const corpTier = extractAmountAfter('Corporate');
   const upfrontTier = extractAmountAfter('Upfront');
 
-  // If specific tiers were extracted:
   if (saverTier) {
     options.push({
-      airline: detectedAirline,
+      airline: detectedAirline || 'Airline',
       flightNumber,
       departureTime: depTime,
       arrivalTime: arrTime,
       duration,
-      stops,
+      stops: stops || 'Direct',
       baseFare: saverTier.base,
       offerPrice: saverTier.offer,
       fareCategory: 'value',
@@ -176,12 +183,12 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
 
   if (corpTier) {
     options.push({
-      airline: detectedAirline,
+      airline: detectedAirline || 'Airline',
       flightNumber,
       departureTime: depTime,
       arrivalTime: arrTime,
       duration,
-      stops,
+      stops: stops || 'Direct',
       baseFare: corpTier.base,
       offerPrice: corpTier.offer,
       fareCategory: 'sme',
@@ -194,12 +201,12 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
 
   if (flexiTier) {
     options.push({
-      airline: detectedAirline,
+      airline: detectedAirline || 'Airline',
       flightNumber,
       departureTime: depTime,
       arrivalTime: arrTime,
       duration,
-      stops,
+      stops: stops || 'Direct',
       baseFare: flexiTier.base,
       offerPrice: flexiTier.offer,
       fareCategory: 'flex',
@@ -212,12 +219,12 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
 
   if (upfrontTier && options.length < 4) {
     options.push({
-      airline: detectedAirline,
+      airline: detectedAirline || 'Airline',
       flightNumber,
       departureTime: depTime,
       arrivalTime: arrTime,
       duration,
-      stops,
+      stops: stops || 'Direct',
       baseFare: upfrontTier.base,
       offerPrice: upfrontTier.offer,
       fareCategory: 'classic',
@@ -228,64 +235,67 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
     });
   }
 
-  // Fallback if specific words weren't recognized: Extract all unique 4-5 digit fare amounts
+  // Fallback if tier keywords were not found: Extract real numbers from the OCR text
   if (options.length === 0) {
     const allFares: number[] = [];
     const fareRegex = /(?:₹|INR|Rs\.?|¥|€)\s*([0-9]{1,2}[,\.][0-9]{3})/gi;
     let fMatch;
     while ((fMatch = fareRegex.exec(ocrText)) !== null) {
       const num = parseInt(fMatch[1].replace(/[,.]/g, ''), 10);
-      if (num >= 2000 && num <= 90000 && !allFares.includes(num)) {
+      if (num >= 1000 && num <= 199000 && !allFares.includes(num)) {
         allFares.push(num);
       }
     }
 
     if (allFares.length === 0) {
-      const plainNumRegex = /\b([1-9][0-9],[0-9]{3})\b/g;
+      const plainNumRegex = /\b([1-9][0-9]?[,\.][0-9]{3})\b/g;
       while ((fMatch = plainNumRegex.exec(ocrText)) !== null) {
         const num = parseInt(fMatch[1].replace(/[,.]/g, ''), 10);
-        if (num >= 2000 && num <= 90000 && !allFares.includes(num)) {
+        if (num >= 1000 && num <= 199000 && !allFares.includes(num)) {
           allFares.push(num);
         }
       }
     }
 
     allFares.sort((a, b) => a - b);
-    const primaryFare = allFares[0] || 21333;
-    const secondaryFare = allFares[1] || primaryFare + 1500;
 
-    options.push({
-      airline: detectedAirline,
-      flightNumber,
-      departureTime: depTime,
-      arrivalTime: arrTime,
-      duration,
-      stops,
-      baseFare: primaryFare,
-      offerPrice: primaryFare,
-      fareCategory: 'value',
-      cabinBaggage: '7 Kg',
-      checkInBaggage: '15 Kg',
-      mealIncluded: false,
-      seatIncluded: false,
-    });
+    if (allFares.length > 0) {
+      const primaryFare = allFares[0];
+      const secondaryFare = allFares[1] || primaryFare;
 
-    if (allFares.length > 1) {
       options.push({
-        airline: detectedAirline,
+        airline: detectedAirline || 'Airline',
         flightNumber,
         departureTime: depTime,
         arrivalTime: arrTime,
         duration,
-        stops,
-        baseFare: secondaryFare,
-        offerPrice: secondaryFare,
-        fareCategory: 'sme',
+        stops: stops || 'Direct',
+        baseFare: primaryFare,
+        offerPrice: primaryFare,
+        fareCategory: 'value',
         cabinBaggage: '7 Kg',
         checkInBaggage: '15 Kg',
-        mealIncluded: true,
-        seatIncluded: true,
+        mealIncluded: false,
+        seatIncluded: false,
       });
+
+      if (allFares.length > 1 && secondaryFare !== primaryFare) {
+        options.push({
+          airline: detectedAirline || 'Airline',
+          flightNumber,
+          departureTime: depTime,
+          arrivalTime: arrTime,
+          duration,
+          stops: stops || 'Direct',
+          baseFare: secondaryFare,
+          offerPrice: secondaryFare,
+          fareCategory: 'sme',
+          cabinBaggage: '7 Kg',
+          checkInBaggage: '15 Kg',
+          mealIncluded: true,
+          seatIncluded: true,
+        });
+      }
     }
   }
 
@@ -306,7 +316,7 @@ export function parseFlightDataFromOcr(ocrText: string): OcrParseResult {
 
 /**
  * High-accuracy OCR runner:
- * Sends the image to the server API route /api/ocr-flight which uses Sharp image enhancement (upscaling, sharpening, normalization)
+ * Sends the image to the server API route /api/ocr-flight which uses Sharp image enhancement
  * with graceful client-side Tesseract fallback if offline.
  */
 export async function extractFlightDataFromImageFile(

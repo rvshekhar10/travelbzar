@@ -10,13 +10,14 @@ export interface DualOcrHotelParseResult {
 
 /**
  * Extracts the cleanest possible Hotel Name from single-line or multi-line OCR text.
+ * Strictly checks actual words and lines; never returns static mock data.
  */
 export function extractCleanHotelName(text: string): string {
   if (!text) return '';
 
-  // 1. Check known premium brand patterns first (present on Agent portal and customer portal)
+  // 1. Dynamic brand and hotel pattern match
   const brandMatch = text.match(
-    /(?:Welcomhotel|ITC|Taj|Marriott|Hyatt|Radisson|Novotel|Hilton|Oberoi|Leela|Trident|Lemon Tree|Ginger|Pride|Holiday Inn|Crowne Plaza|Courtyard|Fairfield)[^\n\r*•·]+(?:Delhi|Mumbai|Goa|Bengaluru|Bangalore|Kolkata|Jaipur|Hyderabad|Chennai|Pune|Dwarka|Manesar|Gurgaon|Noida|[A-Za-z]+)/i
+    /(?:Welcomhotel|ITC|Taj|Marriott|Hyatt|Radisson|Novotel|Hilton|Oberoi|Leela|Trident|Lemon Tree|Ginger|Pride|Holiday Inn|Crowne Plaza|Courtyard|Fairfield|Ibis|Ramada|The Lalit|Grand Hyatt|Westin|Sheraton)[^\n\r*•·]+(?:Delhi|Mumbai|Goa|Bengaluru|Bangalore|Kolkata|Jaipur|Hyderabad|Chennai|Pune|Dwarka|Manesar|Gurgaon|Noida|[A-Za-z]+)/i
   );
   if (brandMatch) {
     let name = brandMatch[0]
@@ -24,7 +25,7 @@ export function extractCleanHotelName(text: string): string {
       .replace(/\s+[s\*0-9]{2,}$/i, '')
       .replace(/\s+(?:re|i|it|in|\d+)\s*$/gi, '')
       .trim();
-    // Normalize known OCR substitutions
+    // Normalize known OCR character misreads
     name = name.replace(/Welcomhatel/gi, 'Welcomhotel');
     name = name.replace(/\bwarka\b/gi, 'Dwarka');
     if (name.length > 5) return name;
@@ -48,7 +49,6 @@ export function extractCleanHotelName(text: string): string {
       ) {
         break;
       }
-      // Remove trailing random single characters and OCR artifacts like ' as', ' #5', ' Sp', ' re', ' i'
       const cleanedLine = line
         .replace(/\s+(?:as|is|in|it|re|i|at|to|Sp|#\d+|\d+)\s*$/gi, '')
         .replace(/[^\w\s,\-–]/g, '')
@@ -66,7 +66,7 @@ export function extractCleanHotelName(text: string): string {
     }
   }
 
-  // 3. Fallback to generic Hotel / Resort lines
+  // 3. Fallback to generic line containing Hotel, Resort, Palace, Inn, Suites
   const hotelLineMatch = text.match(/^[^\n\r*•·]+(?:Hotel|Resort|Palace|Inn|Suites)[^\n\r*•·]+/im);
   if (hotelLineMatch) {
     return hotelLineMatch[0]
@@ -96,7 +96,9 @@ export function fuseDualHotelData(
   // 1. Hotel Name: Prioritize Agent Portal (unbroken single line), fallback to Customer App
   const nameFromAgent = extractCleanHotelName(agentText);
   const nameFromCust = extractCleanHotelName(customerText);
-  result.hotelName = nameFromAgent || nameFromCust;
+  if (nameFromAgent || nameFromCust) {
+    result.hotelName = nameFromAgent || nameFromCust;
+  }
 
   // 2. Star Category
   if (
@@ -159,7 +161,7 @@ export function fuseDualHotelData(
   }
 
   // 6. Room Category (e.g. "Deluxe Room Double")
-  const roomMatch = combined.match(/(?:Deluxe Room Double|Deluxe Room[^\n]*|Superior Room[^\n]*|Executive Suite[^\n]*|Premium Room[^\n]*)/i);
+  const roomMatch = combined.match(/(?:Deluxe Room Double|Deluxe Room[^\n]*|Superior Room[^\n]*|Executive Suite[^\n]*|Premium Room[^\n]*|[A-Z][a-z]+\s*Room[^\n]*)/i);
   if (roomMatch) {
     result.roomType = roomMatch[0].replace(/^[^\w]+/, '').trim();
   }

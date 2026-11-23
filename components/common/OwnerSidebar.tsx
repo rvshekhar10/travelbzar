@@ -19,6 +19,7 @@ import {
   Camera,
   Sliders,
   Hotel,
+  Bot,
 } from 'lucide-react';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuth } from '@/lib/firebase/authContext';
@@ -65,6 +66,12 @@ export const OwnerSidebar: React.FC = () => {
       label: 'Branded Ticket PDF',
       badgeText: 'PDF',
       icon: FileText,
+    },
+    {
+      href: '/owner/tools/ai-settings',
+      label: 'AI OCR Settings',
+      badgeText: 'AI',
+      icon: Bot,
     },
   ];
 
