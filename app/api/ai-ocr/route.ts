@@ -4,7 +4,7 @@ import { extractTextFromPdfStreamBuffer } from '@/services/ticketBrandingService
 export const dynamic = 'force-dynamic';
 
 interface AIRequestPayload {
-  mode: 'flight' | 'hotel' | 'ticket';
+  mode: 'flight' | 'hotel' | 'ticket' | 'train';
   provider?: string;
   model?: string;
   apiKey?: string;
@@ -119,6 +119,37 @@ JSON schema:
 
 Return ONLY the raw JSON object, without code fence or markdown.`;
 
+const TRAIN_SYSTEM_PROMPT = `You are an expert railway ticket parser AI for Travel BZAR.
+You receive decoded text from IRCTC Electronic Reservation Slips (ERS) or booked Indian Railways tickets.
+Extract journey, train, passenger, and fare details into strictly valid JSON.
+
+JSON schema:
+{
+  "pnr": string, // e.g. "2100399633" (10-digit PNR)
+  "trainNo": string, // e.g. "22824"
+  "trainName": string, // e.g. "BBS TEJAS RAJ" or "TEJAS RAJ EXP"
+  "fromStation": string, // e.g. "BOKARO STEEL CITY (BKSC)"
+  "toStation": string, // e.g. "BHUBANESWAR (BBS)"
+  "dateOfJourney": string, // e.g. "03-Dec-2026"
+  "scheduledDeparture": string, // e.g. "07:30"
+  "scheduledArrival": string, // e.g. "17:30"
+  "travelClass": string, // e.g. "AC 2 TIER (2A)" or "3A"
+  "quota": string, // e.g. "GENERAL QUOTA (GN)"
+  "distance": string, // e.g. "608 KM"
+  "totalFare": string, // e.g. "4500" (numeric string)
+  "passengers": [
+    {
+      "name": string, // e.g. "SUNIL KUMAR AGAR"
+      "age": string, // e.g. "56"
+      "gender": string, // e.g. "Male"
+      "bookingStatus": string, // e.g. "A2/CNF/44 - UB"
+      "currentStatus": string // e.g. "A2/CNF/44 - UB" or "CNF"
+    }
+  ]
+}
+
+Return ONLY the raw JSON object, without code fence or markdown commentary.`;
+
 export async function POST(req: NextRequest) {
   try {
     const body: AIRequestPayload = await req.json();
@@ -149,6 +180,7 @@ export async function POST(req: NextRequest) {
     let systemPrompt = FLIGHT_SYSTEM_PROMPT;
     if (mode === 'hotel') systemPrompt = HOTEL_SYSTEM_PROMPT;
     if (mode === 'ticket') systemPrompt = TICKET_SYSTEM_PROMPT;
+    if (mode === 'train') systemPrompt = TRAIN_SYSTEM_PROMPT;
 
     // Build user message content: vision multimodal if image is provided, else text
     const userContent: any[] = [];

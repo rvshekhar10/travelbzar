@@ -26,6 +26,7 @@ import {
   Sliders,
   FileText,
   Bot,
+  Train,
 } from 'lucide-react';
 
 export const OwnerTopBar: React.FC = () => {
@@ -77,16 +78,22 @@ export const OwnerTopBar: React.FC = () => {
       icon: Hotel,
     },
     {
-      href: '/owner/tools/markup-settings',
-      label: 'Markup Settings',
-      badgeText: 'CONFIG',
-      icon: Sliders,
-    },
-    {
       href: '/owner/tools/ticket-branding',
       label: 'Branded Ticket PDF',
       badgeText: 'PDF',
       icon: FileText,
+    },
+    {
+      href: '/owner/tools/train-ticket',
+      label: 'IRCTC Train Ticket',
+      badgeText: 'TRAIN',
+      icon: Train,
+    },
+    {
+      href: '/owner/tools/markup-settings',
+      label: 'Markup Settings',
+      badgeText: 'CONFIG',
+      icon: Sliders,
     },
     {
       href: '/owner/tools/ai-settings',
@@ -232,11 +239,10 @@ export const OwnerTopBar: React.FC = () => {
                       key={item.href}
                       href={item.href}
                       onClick={() => setMobileDrawerOpen(false)}
-                      className={`flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${
-                        isActive
+                      className={`flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${isActive
                           ? 'bg-[#078A32] text-white shadow-md'
                           : 'text-slate-300 hover:bg-[#0B223D] hover:text-white'
-                      }`}
+                        }`}
                     >
                       <div className="flex items-center gap-3">
                         <Icon className={`w-4 h-4 ${isActive ? 'text-white' : 'text-slate-400'}`} />
@@ -275,20 +281,18 @@ export const OwnerTopBar: React.FC = () => {
                         key={tool.href}
                         href={tool.href}
                         onClick={() => setMobileDrawerOpen(false)}
-                        className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all ${
-                          isActive
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all ${isActive
                             ? 'bg-[#078A32] text-white shadow-md border border-emerald-400/30'
                             : 'text-slate-200 hover:bg-emerald-950/40 hover:text-white'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-[#42B900]'}`} />
                           <span className="truncate">{tool.label}</span>
                         </div>
                         <span
-                          className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-black uppercase ${
-                            isActive ? 'bg-white/25 text-white' : 'bg-[#061B33] text-emerald-300 border border-emerald-500/30'
-                          }`}
+                          className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-black uppercase ${isActive ? 'bg-white/25 text-white' : 'bg-[#061B33] text-emerald-300 border border-emerald-500/30'
+                            }`}
                         >
                           {tool.badgeText}
                         </span>

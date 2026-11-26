@@ -26,6 +26,7 @@ import {
   Sliders,
   FileText,
   Bot,
+  Train,
 } from 'lucide-react';
 
 export const MobileBottomNav: React.FC = () => {
@@ -71,9 +72,8 @@ export const MobileBottomNav: React.FC = () => {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`relative flex flex-col items-center justify-center py-1 px-3 rounded-lg transition-colors ${
-                  isActive ? 'text-[#42B900] font-semibold' : 'text-slate-400 hover:text-slate-200'
-                }`}
+                className={`relative flex flex-col items-center justify-center py-1 px-3 rounded-lg transition-colors ${isActive ? 'text-[#42B900] font-semibold' : 'text-slate-400 hover:text-slate-200'
+                  }`}
               >
                 <div className="relative">
                   <Icon className="w-5 h-5" />
@@ -129,18 +129,25 @@ export const MobileBottomNav: React.FC = () => {
         icon: Hotel,
       },
       {
-        href: '/owner/tools/markup-settings',
-        label: 'Markup Settings',
-        desc: 'Global markups, flight margins and WhatsApp agency footer',
-        badgeText: 'CONFIG',
-        icon: Sliders,
-      },
-      {
         href: '/owner/tools/ticket-branding',
         label: 'Branded Ticket PDF',
         desc: 'Upload unbranded PNR ticket and stamp Travel BZAR branding',
         badgeText: 'PDF',
         icon: FileText,
+      },
+      {
+        href: '/owner/tools/train-ticket',
+        label: 'IRCTC Train Ticket',
+        desc: 'Re-brand booked IRCTC train tickets with Travel BZAR branding',
+        badgeText: 'TRAIN',
+        icon: Train,
+      },
+      {
+        href: '/owner/tools/markup-settings',
+        label: 'Markup Settings',
+        desc: 'Global markups, flight margins and WhatsApp agency footer',
+        badgeText: 'CONFIG',
+        icon: Sliders,
       },
       {
         href: '/owner/tools/ai-settings',
@@ -166,11 +173,10 @@ export const MobileBottomNav: React.FC = () => {
                     key={item.label}
                     type="button"
                     onClick={item.onClick}
-                    className={`relative flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all cursor-pointer ${
-                      isActive
+                    className={`relative flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all cursor-pointer ${isActive
                         ? 'text-white font-black bg-[#078A32] shadow-md border border-emerald-400/40'
                         : 'text-emerald-300 font-bold bg-[#0B2A4A] border border-emerald-500/30'
-                    }`}
+                      }`}
                   >
                     <Icon className={`w-5 h-5 ${isActive ? 'text-white' : 'text-[#42B900]'}`} />
                     <span className="text-[10px] mt-0.5">{item.label}</span>
@@ -182,9 +188,8 @@ export const MobileBottomNav: React.FC = () => {
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`relative flex flex-col items-center justify-center py-1 px-2 rounded-lg transition-colors ${
-                    isActive ? 'text-[#42B900] font-semibold' : 'text-slate-400 hover:text-slate-200'
-                  }`}
+                  className={`relative flex flex-col items-center justify-center py-1 px-2 rounded-lg transition-colors ${isActive ? 'text-[#42B900] font-semibold' : 'text-slate-400 hover:text-slate-200'
+                    }`}
                 >
                   <div className="relative">
                     <Icon className="w-5 h-5" />
@@ -237,17 +242,15 @@ export const MobileBottomNav: React.FC = () => {
                       key={t.href}
                       href={t.href}
                       onClick={() => setToolsSheetOpen(false)}
-                      className={`flex items-start justify-between p-3.5 rounded-2xl transition-all border ${
-                        isCurrent
+                      className={`flex items-start justify-between p-3.5 rounded-2xl transition-all border ${isCurrent
                           ? 'bg-[#078A32] text-white border-emerald-300 shadow-lg'
                           : 'bg-[#0B223D] text-slate-200 border-slate-700/60 hover:bg-[#0E2A4D]'
-                      }`}
+                        }`}
                     >
                       <div className="flex items-start gap-3">
                         <div
-                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                            isCurrent ? 'bg-white/20 text-white' : 'bg-emerald-500/15 text-[#42B900]'
-                          }`}
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isCurrent ? 'bg-white/20 text-white' : 'bg-emerald-500/15 text-[#42B900]'
+                            }`}
                         >
                           <Icon className="w-4 h-4" />
                         </div>
@@ -255,9 +258,8 @@ export const MobileBottomNav: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <span className="text-xs font-bold">{t.label}</span>
                             <span
-                              className={`text-[9px] font-mono px-1.5 py-0.2 rounded font-black ${
-                                isCurrent ? 'bg-white/30 text-white' : 'bg-[#061B33] text-emerald-300 border border-emerald-500/30'
-                              }`}
+                              className={`text-[9px] font-mono px-1.5 py-0.2 rounded font-black ${isCurrent ? 'bg-white/30 text-white' : 'bg-[#061B33] text-emerald-300 border border-emerald-500/30'
+                                }`}
                             >
                               {t.badgeText}
                             </span>
@@ -314,9 +316,8 @@ export const MobileBottomNav: React.FC = () => {
             <Link
               key={item.href}
               href={item.href}
-              className={`relative flex flex-col items-center justify-center py-1 px-2.5 rounded-lg transition-colors ${
-                isActive ? 'text-[#42B900] font-semibold' : 'text-slate-400 hover:text-slate-200'
-              }`}
+              className={`relative flex flex-col items-center justify-center py-1 px-2.5 rounded-lg transition-colors ${isActive ? 'text-[#42B900] font-semibold' : 'text-slate-400 hover:text-slate-200'
+                }`}
             >
               <div className="relative">
                 <Icon className="w-5 h-5" />

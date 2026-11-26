@@ -20,6 +20,7 @@ import {
   Sliders,
   Hotel,
   Bot,
+  Train,
 } from 'lucide-react';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuth } from '@/lib/firebase/authContext';
@@ -56,16 +57,22 @@ export const OwnerSidebar: React.FC = () => {
       icon: Hotel,
     },
     {
-      href: '/owner/tools/markup-settings',
-      label: 'Markup Settings',
-      badgeText: 'CONFIG',
-      icon: Sliders,
-    },
-    {
       href: '/owner/tools/ticket-branding',
       label: 'Branded Ticket PDF',
       badgeText: 'PDF',
       icon: FileText,
+    },
+    {
+      href: '/owner/tools/train-ticket',
+      label: 'IRCTC Train Ticket',
+      badgeText: 'TRAIN',
+      icon: Train,
+    },
+    {
+      href: '/owner/tools/markup-settings',
+      label: 'Markup Settings',
+      badgeText: 'CONFIG',
+      icon: Sliders,
     },
     {
       href: '/owner/tools/ai-settings',
@@ -148,9 +155,8 @@ export const OwnerSidebar: React.FC = () => {
                     <span className="truncate">{tool.label}</span>
                   </div>
                   <span
-                    className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-black uppercase ${
-                      isActive ? 'bg-white/25 text-white' : 'bg-[#061B33] text-emerald-300 border border-emerald-500/30'
-                    }`}
+                    className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-black uppercase ${isActive ? 'bg-white/25 text-white' : 'bg-[#061B33] text-emerald-300 border border-emerald-500/30'
+                      }`}
                   >
                     {tool.badgeText}
                   </span>

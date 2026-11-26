@@ -3,6 +3,7 @@ import { extractFlightDataFromImageFile, OcrParseResult } from './ocrFlightServi
 import { fuseDualHotelData } from './ocrHotelService';
 import { HotelBookingDetails } from './hotelQuoteService';
 import { TicketSummaryInsight, parsePdfTicketInsights, extractTextFromPdfStreamBuffer } from './ticketBrandingService';
+import { IrctcTicketInsights, parseIrctcTrainTicketInsights } from './trainTicketService';
 
 /**
  * Converts a File object to base64 data string
@@ -200,3 +201,78 @@ export async function extractTicketInsightsWithAI(
   // Regex fallback
   return parsePdfTicketInsights(pdfBuffer);
 }
+
+/**
+ * Intelligent AI IRCTC Train Ticket Parser:
+ * Decompresses IRCTC PDF streams and passes the content to AI (e.g. Nemotron/Gemini/Llama)
+ * for high-precision PNR, train name/no, station codes, journey date, passengers, and fare extraction.
+ * Transparently falls back to fast JS stream regex parsing if AI is disabled or unavailable.
+ */
+export async function extractTrainTicketInsightsWithAI(
+  pdfBuffer: ArrayBuffer,
+  useAIPower: boolean,
+  onProgress?: (status: string) => void
+): Promise<IrctcTicketInsights> {
+  // 1. Fast JS stream regex extraction as foundation
+  const baseInsights = await parseIrctcTrainTicketInsights(pdfBuffer);
+
+  if (useAIPower) {
+    try {
+      const aiSettings = await getStoredAISettings();
+      if (aiSettings.apiKey) {
+        onProgress?.(`AI Vision extracting train details (${aiSettings.model.split('/')[1] || aiSettings.model})...`);
+        const extractedText = baseInsights.rawText || extractTextFromPdfStreamBuffer(pdfBuffer);
+
+        const res = await fetch('/api/ai-ocr', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'train',
+            provider: aiSettings.provider,
+            model: aiSettings.model,
+            apiKey: aiSettings.apiKey,
+            customEndpoint: aiSettings.customEndpoint,
+            extractedPdfText: extractedText.slice(0, 8000),
+          }),
+        });
+
+        if (res.ok) {
+          const json = await res.json();
+          if (json.success && json.data) {
+            const aiData = json.data;
+            return {
+              pnr: aiData.pnr || baseInsights.pnr,
+              trainNo: aiData.trainNo || baseInsights.trainNo,
+              trainName: aiData.trainName || baseInsights.trainName,
+              fromStation: aiData.fromStation || baseInsights.fromStation,
+              toStation: aiData.toStation || baseInsights.toStation,
+              dateOfJourney: aiData.dateOfJourney || baseInsights.dateOfJourney,
+              scheduledDeparture: aiData.scheduledDeparture || baseInsights.scheduledDeparture,
+              scheduledArrival: aiData.scheduledArrival || baseInsights.scheduledArrival,
+              travelClass: aiData.travelClass || baseInsights.travelClass,
+              quota: aiData.quota || baseInsights.quota,
+              totalFare: aiData.totalFare ? String(aiData.totalFare).replace(/\D/g, '') : baseInsights.totalFare,
+              passengers: Array.isArray(aiData.passengers) && aiData.passengers.length > 0
+                ? aiData.passengers.map((p: any, idx: number) => ({
+                    name: p.name || `Passenger ${idx + 1}`,
+                    age: p.age ? String(p.age) : undefined,
+                    gender: p.gender || undefined,
+                    bookingStatus: p.bookingStatus || 'CNF',
+                    currentStatus: p.currentStatus || p.bookingStatus || 'CNF',
+                  }))
+                : baseInsights.passengers,
+              rawText: baseInsights.rawText,
+            };
+          }
+        } else {
+          console.warn('AI Train OCR returned non-ok status, falling back to JS regex');
+        }
+      }
+    } catch (aiErr) {
+      console.warn('AI Train Ticket parsing error, using JS regex fallback:', aiErr);
+    }
+  }
+
+  return baseInsights;
+}
+
