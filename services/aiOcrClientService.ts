@@ -3,7 +3,7 @@ import { extractFlightDataFromImageFile, OcrParseResult } from './ocrFlightServi
 import { fuseDualHotelData } from './ocrHotelService';
 import { HotelBookingDetails } from './hotelQuoteService';
 import { TicketSummaryInsight, parsePdfTicketInsights, extractTextFromPdfStreamBuffer } from './ticketBrandingService';
-import { IrctcTicketInsights, parseIrctcTrainTicketInsights } from './trainTicketService';
+import { IrctcTicketInsights, normalizeTrainFare, parseIrctcTrainTicketInsights } from './trainTicketService';
 
 /**
  * Converts a File object to base64 data string
@@ -251,7 +251,7 @@ export async function extractTrainTicketInsightsWithAI(
               scheduledArrival: aiData.scheduledArrival || baseInsights.scheduledArrival,
               travelClass: aiData.travelClass || baseInsights.travelClass,
               quota: aiData.quota || baseInsights.quota,
-              totalFare: aiData.totalFare ? String(aiData.totalFare).replace(/\D/g, '') : baseInsights.totalFare,
+              totalFare: normalizeTrainFare(aiData.totalFare) || baseInsights.totalFare,
               passengers: Array.isArray(aiData.passengers) && aiData.passengers.length > 0
                 ? aiData.passengers.map((p: any, idx: number) => ({
                     name: p.name || `Passenger ${idx + 1}`,

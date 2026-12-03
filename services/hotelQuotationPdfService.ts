@@ -1,8 +1,17 @@
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { HotelBookingDetails, HotelPricingQuote } from './hotelQuoteService';
+import {
+  TB_PDF_COLORS,
+  cleanPdfText as clean,
+  loadTravelBzarPdfLogo,
+  drawTravelBzarPdfHeader,
+  drawTravelBzarPdfFooter,
+  drawTriColorAccentBar,
+} from './pdfBrandTheme';
 
 /**
  * Generates an official, high-resolution Travel BZAR Branded Hotel Quotation PDF.
+ * Styled with the Travel BZAR tri-color palette (Blue, Green, Red) and actual logo.
  */
 export async function generateTravelBzarHotelQuotationPdf(
   hotel: HotelBookingDetails,
@@ -20,97 +29,31 @@ export async function generateTravelBzarHotelQuotationPdf(
   const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const helveticaOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
 
-  // Palette
-  const navyDark = rgb(0.024, 0.106, 0.2); // #061B33
-  const primaryGreen = rgb(0.027, 0.541, 0.196); // #078A32
-  const slateDark = rgb(0.09, 0.13, 0.18);
-  const slateMuted = rgb(0.4, 0.45, 0.52);
-  const slateLightBorder = rgb(0.88, 0.9, 0.93);
-  const cardBg = rgb(0.97, 0.98, 0.99);
-  const pureWhite = rgb(1, 1, 1);
-
-  // WinAnsi text cleaner
-  const clean = (str: string | undefined | null) =>
-    (str || '')
-      .replace(/[\u2013\u2014]/g, '-')
-      .replace(/[\u2192\u2794]/g, '->')
-      .replace(/[^\x20-\x7E]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-  // Try embedding logo
-  let logoImage: any = null;
-  try {
-    if (typeof window !== 'undefined') {
-      const resp = await fetch('/logo-wide.png');
-      if (resp.ok) {
-        const logoBuffer = await resp.arrayBuffer();
-        logoImage = await pdfDoc.embedPng(logoBuffer);
-      }
-    }
-  } catch (err) {
-    console.warn('Could not load logo for hotel quotation PDF:', err);
-  }
+  const logoImage = await loadTravelBzarPdfLogo(pdfDoc);
 
   const left = 36;
   const right = width - 36;
   const contentWidth = right - left;
-  let cursorY = height - 36;
+  let cursorY = height - 32;
 
-  // 1. TOP BRAND HEADER
-  if (logoImage) {
-    const logoDims = logoImage.scale(0.24);
-    page.drawImage(logoImage, {
-      x: left,
-      y: cursorY - logoDims.height + 4,
-      width: logoDims.width,
-      height: logoDims.height,
-    });
-  } else {
-    page.drawText(agencyName.toUpperCase(), {
-      x: left,
-      y: cursorY - 14,
-      size: 18,
-      font: helveticaBold,
-      color: primaryGreen,
-    });
-    page.drawText('PREMIUM HOTEL & RESORT CONCIERGE', {
-      x: left,
-      y: cursorY - 26,
-      size: 7.5,
-      font: helveticaBold,
-      color: navyDark,
-    });
-  }
+  const refDateText = new Date()
+    .toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+    .toUpperCase();
 
-  // Right Header Meta
-  const title = 'HOTEL STAY QUOTATION';
-  const titleWidth = helveticaBold.widthOfTextAtSize(title, 12);
-  page.drawText(title, {
-    x: right - titleWidth,
-    y: cursorY - 12,
-    size: 12,
-    font: helveticaBold,
-    color: navyDark,
-  });
-
-  const refDateText = `DATE: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase()}`;
-  const refWidth = helvetica.widthOfTextAtSize(refDateText, 8);
-  page.drawText(refDateText, {
-    x: right - refWidth,
-    y: cursorY - 25,
-    size: 8,
-    font: helvetica,
-    color: slateMuted,
-  });
-
-  cursorY -= 48;
-
-  page.drawLine({
-    start: { x: left, y: cursorY },
-    end: { x: right, y: cursorY },
-    thickness: 1,
-    color: slateLightBorder,
+  // 1. TOP BRAND HEADER WITH ACTUAL LOGO & TRI-COLOR RIBBON
+  cursorY = drawTravelBzarPdfHeader({
+    page,
+    logoImage,
+    fontBold: helveticaBold,
+    fontRegular: helvetica,
+    left,
+    right,
+    topY: cursorY,
+    documentTitle: 'HOTEL STAY QUOTATION',
+    subtitleText: 'PREMIUM HOTEL & RESORT CONCIERGE',
+    agencyName,
+    rightBadgeLabel: 'DATE',
+    rightBadgeValue: refDateStrFallback(refDateText),
   });
 
   cursorY -= 14;
@@ -122,77 +65,101 @@ export async function generateTravelBzarHotelQuotationPdf(
     y: cursorY - heroCardHeight,
     width: contentWidth,
     height: heroCardHeight,
-    color: cardBg,
-    borderColor: slateLightBorder,
+    color: TB_PDF_COLORS.softBlueBg,
+    borderColor: TB_PDF_COLORS.slateLightBorder,
     borderWidth: 1,
   });
 
+  // Left brand stripe (Blue)
   page.drawRectangle({
     x: left,
     y: cursorY - heroCardHeight,
     width: 4,
     height: heroCardHeight,
-    color: primaryGreen,
+    color: TB_PDF_COLORS.brandBlue,
   });
 
-  page.drawText(clean(hotel.hotelName), {
+  page.drawText(clean(hotel.hotelName || 'Selected Hotel Property'), {
     x: left + 14,
-    y: cursorY - 18,
+    y: cursorY - 20,
     size: 13,
     font: helveticaBold,
-    color: navyDark,
+    color: TB_PDF_COLORS.navyDark,
   });
 
-  page.drawText(clean(`Location: ${hotel.location}${hotel.starRating ? ` · ${hotel.starRating}` : ''}`), {
+  page.drawText(clean(`Location: ${hotel.location || 'Prime Location'}${hotel.starRating ? ` · ${hotel.starRating}` : ''}`), {
     x: left + 14,
-    y: cursorY - 34,
+    y: cursorY - 36,
     size: 8.5,
     font: helvetica,
-    color: slateMuted,
+    color: TB_PDF_COLORS.slateMuted,
   });
 
-  const badgeText = 'EXCLUSIVE NEGOTIATED CORPORATE RATE';
-  page.drawText(badgeText, {
+  // Bottom badges inside Hero Card: Green verified badge + Red urgency highlight pill
+  page.drawText('EXCLUSIVE NEGOTIATED CORPORATE RATE', {
     x: left + 14,
-    y: cursorY - 52,
+    y: cursorY - 54,
     size: 7.5,
     font: helveticaBold,
-    color: primaryGreen,
+    color: TB_PDF_COLORS.primaryGreen,
   });
 
-  cursorY -= heroCardHeight + 16;
+  const hotDealText = 'SPECIAL PARTNER PRIVILEGE';
+  const hotDealW = helveticaBold.widthOfTextAtSize(hotDealText, 7) + 12;
+  page.drawRectangle({
+    x: right - hotDealW - 12,
+    y: cursorY - 58,
+    width: hotDealW,
+    height: 14,
+    color: TB_PDF_COLORS.brandRed,
+  });
+  page.drawText(hotDealText, {
+    x: right - hotDealW - 6,
+    y: cursorY - 53.5,
+    size: 7,
+    font: helveticaBold,
+    color: TB_PDF_COLORS.pureWhite,
+  });
+
+  cursorY -= heroCardHeight + 14;
 
   // 3. STAY DURATION & GUEST SUMMARY STRIP
-  const metaBoxHeight = 52;
+  const metaBoxHeight = 54;
   page.drawRectangle({
     x: left,
     y: cursorY - metaBoxHeight,
     width: contentWidth,
     height: metaBoxHeight,
-    color: pureWhite,
-    borderColor: slateLightBorder,
+    color: TB_PDF_COLORS.pureWhite,
+    borderColor: TB_PDF_COLORS.slateLightBorder,
     borderWidth: 1,
   });
 
   const colWidth = contentWidth / 4;
 
   // Col 1: CHECK-IN
-  page.drawText('CHECK-IN', { x: left + 14, y: cursorY - 16, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText(clean(hotel.checkInDate), { x: left + 14, y: cursorY - 30, size: 9.5, font: helveticaBold, color: slateDark });
-  page.drawText(clean(hotel.checkInTime), { x: left + 14, y: cursorY - 42, size: 7.5, font: helvetica, color: slateMuted });
+  page.drawText('CHECK-IN', { x: left + 14, y: cursorY - 16, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandBlue });
+  page.drawText(clean(hotel.checkInDate || 'TBD'), { x: left + 14, y: cursorY - 30, size: 9.5, font: helveticaBold, color: TB_PDF_COLORS.slateDark });
+  page.drawText(clean(hotel.checkInTime), { x: left + 14, y: cursorY - 43, size: 7.5, font: helvetica, color: TB_PDF_COLORS.slateMuted });
 
   // Col 2: CHECK-OUT
-  page.drawText('CHECK-OUT', { x: left + colWidth + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText(clean(hotel.checkOutDate), { x: left + colWidth + 8, y: cursorY - 30, size: 9.5, font: helveticaBold, color: slateDark });
-  page.drawText(clean(hotel.checkOutTime), { x: left + colWidth + 8, y: cursorY - 42, size: 7.5, font: helvetica, color: slateMuted });
+  page.drawText('CHECK-OUT', { x: left + colWidth + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandBlue });
+  page.drawText(clean(hotel.checkOutDate || 'TBD'), { x: left + colWidth + 8, y: cursorY - 30, size: 9.5, font: helveticaBold, color: TB_PDF_COLORS.slateDark });
+  page.drawText(clean(hotel.checkOutTime), { x: left + colWidth + 8, y: cursorY - 43, size: 7.5, font: helvetica, color: TB_PDF_COLORS.slateMuted });
 
-  // Col 3: DURATION
-  page.drawText('STAY DURATION', { x: left + colWidth * 2 + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText(`${hotel.nights} Night${hotel.nights > 1 ? 's' : ''}`, { x: left + colWidth * 2 + 8, y: cursorY - 32, size: 11, font: helveticaBold, color: primaryGreen });
+  // Col 3: DURATION (Green highlight)
+  page.drawText('STAY DURATION', { x: left + colWidth * 2 + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.primaryGreen });
+  page.drawText(`${hotel.nights} Night${hotel.nights > 1 ? 's' : ''}`, { x: left + colWidth * 2 + 8, y: cursorY - 33, size: 11.5, font: helveticaBold, color: TB_PDF_COLORS.primaryGreen });
 
-  // Col 4: GUESTS & ROOMS
-  page.drawText('GUESTS & ROOMS', { x: left + colWidth * 3 + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText(clean(hotel.guestSummary), { x: left + colWidth * 3 + 8, y: cursorY - 32, size: 9.5, font: helveticaBold, color: slateDark });
+  // Col 4: GUESTS & ROOMS (Red highlight label)
+  page.drawText('GUESTS & ROOMS', { x: left + colWidth * 3 + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandRed });
+  page.drawText(clean(hotel.guestSummary || `${hotel.adultsCount} Adults, ${hotel.roomsCount} Room`), {
+    x: left + colWidth * 3 + 8,
+    y: cursorY - 33,
+    size: 9.5,
+    font: helveticaBold,
+    color: TB_PDF_COLORS.slateDark,
+  });
 
   cursorY -= metaBoxHeight + 16;
 
@@ -202,7 +169,7 @@ export async function generateTravelBzarHotelQuotationPdf(
     y: cursorY,
     size: 9.5,
     font: helveticaBold,
-    color: navyDark,
+    color: TB_PDF_COLORS.brandBlue,
   });
 
   cursorY -= 10;
@@ -213,8 +180,8 @@ export async function generateTravelBzarHotelQuotationPdf(
     y: cursorY - roomBoxHeight,
     width: contentWidth,
     height: roomBoxHeight,
-    color: pureWhite,
-    borderColor: slateLightBorder,
+    color: TB_PDF_COLORS.pureWhite,
+    borderColor: TB_PDF_COLORS.slateLightBorder,
     borderWidth: 1,
   });
 
@@ -223,29 +190,38 @@ export async function generateTravelBzarHotelQuotationPdf(
     y: cursorY - 24,
     width: contentWidth,
     height: 24,
-    color: cardBg,
+    color: TB_PDF_COLORS.cardBg,
+  });
+  page.drawRectangle({
+    x: left,
+    y: cursorY - 24,
+    width: 4,
+    height: 24,
+    color: TB_PDF_COLORS.primaryGreen,
   });
   page.drawLine({
     start: { x: left, y: cursorY - 24 },
     end: { x: right, y: cursorY - 24 },
     thickness: 1,
-    color: slateLightBorder,
+    color: TB_PDF_COLORS.slateLightBorder,
   });
 
-  page.drawText(clean(`Room Type: ${hotel.roomType}`), {
+  page.drawText(clean(`Room Type: ${hotel.roomType || 'Standard Deluxe Room'}`), {
     x: left + 14,
     y: cursorY - 16,
     size: 9.5,
     font: helveticaBold,
-    color: slateDark,
+    color: TB_PDF_COLORS.navyDark,
   });
 
-  page.drawText(clean(`Meal Plan: ${hotel.mealPlan}`), {
-    x: right - 180,
+  const mealLabel = clean(`Meal Plan: ${hotel.mealPlan || 'Included'}`);
+  const mealW = helveticaBold.widthOfTextAtSize(mealLabel, 8.5);
+  page.drawText(mealLabel, {
+    x: right - mealW - 14,
     y: cursorY - 16,
     size: 8.5,
     font: helveticaBold,
-    color: primaryGreen,
+    color: TB_PDF_COLORS.primaryGreen,
   });
 
   let incY = cursorY - 42;
@@ -253,75 +229,89 @@ export async function generateTravelBzarHotelQuotationPdf(
     ? hotel.inclusions
     : ['Room with Complimentary Breakfast', '20% Special Privilege on Spa & Wellness', '20% Privilege on Food & Beverage Services'];
 
-  incList.slice(0, 4).forEach((inc) => {
-    page.drawCircle({ x: left + 18, y: incY + 2.5, size: 2.2, color: primaryGreen });
+  incList.slice(0, 4).forEach((inc, i) => {
+    page.drawCircle({
+      x: left + 18,
+      y: incY + 2.5,
+      size: 2.2,
+      color: i % 2 === 0 ? TB_PDF_COLORS.primaryGreen : TB_PDF_COLORS.brandBlue,
+    });
     page.drawText(clean(inc), {
       x: left + 28,
       y: incY,
       size: 8,
       font: helvetica,
-      color: slateDark,
+      color: TB_PDF_COLORS.slateDark,
     });
     incY -= 15;
   });
 
   cursorY -= roomBoxHeight + 16;
 
-  // 5. EXCLUSIVE PRICING & SAVINGS BREAKDOWN
+  // 5. EXCLUSIVE PRICING & SAVINGS BREAKDOWN (Red / Blue / Green 3-column comparison)
   page.drawText('PRICING & EXCLUSIVE CLIENT SAVINGS', {
     x: left,
     y: cursorY,
     size: 9.5,
     font: helveticaBold,
-    color: navyDark,
+    color: TB_PDF_COLORS.brandBlue,
   });
 
   cursorY -= 10;
 
-  const priceCardHeight = 90;
+  const priceCardHeight = 92;
   page.drawRectangle({
     x: left,
     y: cursorY - priceCardHeight,
     width: contentWidth,
     height: priceCardHeight,
-    color: cardBg,
-    borderColor: slateLightBorder,
+    color: TB_PDF_COLORS.cardBg,
+    borderColor: TB_PDF_COLORS.slateLightBorder,
     borderWidth: 1,
   });
 
-  // 3 Columns inside Pricing Card: Standard Public Rate, Client Privilege Discount, Final Quoted Price
   const pColWidth = contentWidth / 3;
 
-  // Public Rate
-  page.drawText('STANDARD PUBLIC RATE', { x: left + 16, y: cursorY - 20, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText(`INR ${quote.customerAppPrice.toLocaleString('en-IN')}`, { x: left + 16, y: cursorY - 42, size: 14, font: helveticaBold, color: slateMuted });
-  page.drawText('Online Hotel Portal Price', { x: left + 16, y: cursorY - 58, size: 7, font: helvetica, color: slateMuted });
+  // Col 1: Public Rate (Red comparison accent)
+  page.drawText('STANDARD PUBLIC RATE', { x: left + 16, y: cursorY - 22, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandRed });
+  page.drawText(`INR ${quote.customerAppPrice.toLocaleString('en-IN')}`, { x: left + 16, y: cursorY - 44, size: 14, font: helveticaBold, color: TB_PDF_COLORS.slateMuted });
+  page.drawText('Online Hotel Portal Price', { x: left + 16, y: cursorY - 60, size: 7, font: helvetica, color: TB_PDF_COLORS.slateMuted });
 
-  // Privilege Discount
-  page.drawText('TRAVEL BZAR PRIVILEGE', { x: left + pColWidth + 16, y: cursorY - 20, size: 7.5, font: helveticaBold, color: slateMuted });
+  // Col 2: Privilege Discount (Blue & Red/Green savings)
+  page.drawText('TRAVEL BZAR PRIVILEGE', { x: left + pColWidth + 14, y: cursorY - 22, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandBlue });
   const discText = quote.customerDiscountAmount > 0
     ? `- INR ${quote.customerDiscountAmount.toLocaleString('en-IN')} (${quote.customerDiscountPercent}% OFF)`
     : 'Best Guaranteed Rate';
-  page.drawText(discText, { x: left + pColWidth + 16, y: cursorY - 42, size: 12, font: helveticaBold, color: primaryGreen });
-  page.drawText('Direct Negotiated Savings', { x: left + pColWidth + 16, y: cursorY - 58, size: 7, font: helvetica, color: slateMuted });
+  page.drawText(discText, { x: left + pColWidth + 14, y: cursorY - 44, size: 11.5, font: helveticaBold, color: TB_PDF_COLORS.brandRed });
+  page.drawText('Direct Negotiated Savings', { x: left + pColWidth + 14, y: cursorY - 60, size: 7, font: helvetica, color: TB_PDF_COLORS.slateMuted });
 
-  // Final Quoted Price
-  page.drawText('EXCLUSIVE QUOTED PRICE', { x: left + pColWidth * 2 + 16, y: cursorY - 20, size: 8, font: helveticaBold, color: navyDark });
-  page.drawText(`INR ${quote.quotedPrice.toLocaleString('en-IN')}`, { x: left + pColWidth * 2 + 16, y: cursorY - 44, size: 18, font: helveticaBold, color: primaryGreen });
-  page.drawText('Inclusive of all taxes & resort fees', { x: left + pColWidth * 2 + 16, y: cursorY - 60, size: 7, font: helveticaOblique, color: slateMuted });
+  // Col 3: Final Quoted Price (Soft Green Box with Green Highlight)
+  page.drawRectangle({
+    x: left + pColWidth * 2 + 4,
+    y: cursorY - priceCardHeight + 6,
+    width: pColWidth - 10,
+    height: priceCardHeight - 12,
+    color: TB_PDF_COLORS.softGreenBg,
+    borderColor: TB_PDF_COLORS.primaryGreen,
+    borderWidth: 1,
+  });
+  page.drawText('EXCLUSIVE QUOTED PRICE', { x: left + pColWidth * 2 + 14, y: cursorY - 22, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.navyDark });
+  page.drawText(`INR ${quote.quotedPrice.toLocaleString('en-IN')}`, { x: left + pColWidth * 2 + 14, y: cursorY - 46, size: 17, font: helveticaBold, color: TB_PDF_COLORS.primaryGreen });
+  page.drawText('Inclusive of all taxes & fees', { x: left + pColWidth * 2 + 14, y: cursorY - 62, size: 7, font: helveticaOblique, color: TB_PDF_COLORS.slateMuted });
 
   cursorY -= priceCardHeight + 16;
 
   // 6. BOOKING ADVISORY NOTES
+  drawTriColorAccentBar(page, left, cursorY + 8, 90, 2);
   page.drawText('RESERVATION NOTES & POLICIES', {
     x: left,
-    y: cursorY,
+    y: cursorY - 4,
     size: 9,
     font: helveticaBold,
-    color: navyDark,
+    color: TB_PDF_COLORS.brandBlue,
   });
 
-  cursorY -= 14;
+  cursorY -= 16;
 
   const notes = [
     'Room reservation and special corporate rate are live and subject to hotel availability at final booking.',
@@ -330,55 +320,31 @@ export async function generateTravelBzarHotelQuotationPdf(
     'Early check-in and late check-out are subject to hotel availability and policies.',
   ];
 
-  notes.forEach((n) => {
-    page.drawCircle({ x: left + 5, y: cursorY + 2.5, size: 2, color: primaryGreen });
-    page.drawText(n, { x: left + 14, y: cursorY, size: 7.5, font: helvetica, color: slateMuted });
+  notes.forEach((n, i) => {
+    const dotColor = i === 0 ? TB_PDF_COLORS.brandRed : i % 2 === 1 ? TB_PDF_COLORS.primaryGreen : TB_PDF_COLORS.brandBlue;
+    page.drawCircle({ x: left + 5, y: cursorY + 2.5, size: 2, color: dotColor });
+    page.drawText(n, { x: left + 14, y: cursorY, size: 7.5, font: helvetica, color: TB_PDF_COLORS.slateMuted });
     cursorY -= 13;
   });
 
   // 7. BOTTOM BRAND CONCIERGE FOOTER
-  const bottomBannerHeight = 44;
-  page.drawRectangle({
-    x: left,
-    y: 36,
-    width: contentWidth,
-    height: bottomBannerHeight,
-    color: navyDark,
-  });
-
-  page.drawRectangle({
-    x: left,
-    y: 36 + bottomBannerHeight - 2,
-    width: contentWidth,
-    height: 2,
-    color: primaryGreen,
-  });
-
-  page.drawText(`${agencyName.toUpperCase()} · HOTEL CONCIERGE & LUXURY TRAVEL`, {
-    x: left + 14,
-    y: 36 + 25,
-    size: 8,
-    font: helveticaBold,
-    color: pureWhite,
-  });
-  page.drawText(`24x7 Helpline: ${agencyPhone} | ${agencyLocation}`, {
-    x: left + 14,
-    y: 36 + 12,
-    size: 7,
-    font: helvetica,
-    color: rgb(0.75, 0.82, 0.9),
-  });
-
-  const cta = 'REPLY ON WHATSAPP TO CONFIRM';
-  const ctaW = helveticaBold.widthOfTextAtSize(cta, 7.5);
-  page.drawText(cta, {
-    x: right - ctaW - 14,
-    y: 36 + 18,
-    size: 7.5,
-    font: helveticaBold,
-    color: primaryGreen,
+  drawTravelBzarPdfFooter({
+    page,
+    fontBold: helveticaBold,
+    fontRegular: helvetica,
+    left,
+    right,
+    bottomY: 32,
+    agencyName,
+    agencyPhone,
+    agencyLocation,
+    tagline: 'HOSPITALITY & STAY CONCIERGE',
+    ctaText: 'BOOK VIA WHATSAPP',
   });
 
   return await pdfDoc.save();
 }
 
+function refDateStrFallback(v: string): string {
+  return v || 'TODAY';
+}

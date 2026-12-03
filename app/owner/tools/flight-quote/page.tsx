@@ -35,12 +35,16 @@ import {
 import { extractFlightDataWithAI } from '@/services/aiOcrClientService';
 import { getStoredAISettings } from '@/services/aiSettingsService';
 import { generateTravelBzarQuotationPdf } from '@/services/flightQuotationPdfService';
+import { copyTextToClipboard, sharePdfWithAutoCopyCaption } from '@/lib/utils/whatsappShare';
+import { ShareToast } from '@/components/common/ShareToast';
+import { useShareToast } from '@/hooks/useShareToast';
 
 export default function FlightQuoteToolPage() {
   const [settings, setSettings] = useState<MarkupSettings>(DEFAULT_MARKUP_SETTINGS);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const { toastMessage, showToast, dismissToast } = useShareToast();
 
   // 1. Trip Header Form State (Starts clean and unpopulated until image upload or manual input)
   const [trip, setTrip] = useState<TripHeaderDetails>({
@@ -99,8 +103,19 @@ export default function FlightQuoteToolPage() {
     buildPdf();
   }, [trip, flightOptions, settings]);
 
+  const recalculateOptionsWithMarkup = (
+    options: ExtractedFlightOption[],
+    markupSettings: MarkupSettings,
+    paxCount: number
+  ): ExtractedFlightOption[] =>
+    options.map((opt) => {
+      const { finalFare } = calculateQuotedFare(opt.baseFare, opt.fareCategory, markupSettings, paxCount);
+      return { ...opt, offerPrice: finalFare };
+    });
+
   const handleSaveSettings = async (updated: MarkupSettings) => {
     setSettings(updated);
+    setFlightOptions((prev) => recalculateOptionsWithMarkup(prev, updated, trip.passengerCount));
     await saveStoredMarkupSettings(updated);
     setShowSettingsModal(false);
   };
@@ -121,6 +136,8 @@ export default function FlightQuoteToolPage() {
         setOcrStatusText(status);
       });
 
+      const extractedPax = Math.max(1, parsed.trip.passengerCount || trip.passengerCount || 1);
+
       // Update trip state directly with extracted details
       setTrip((prev) => ({
         ...prev,
@@ -129,16 +146,19 @@ export default function FlightQuoteToolPage() {
         toCity: parsed.trip.toCity || prev.toCity,
         departDate: parsed.trip.departDate || prev.departDate,
         returnDate: parsed.trip.returnDate || prev.returnDate,
-        passengerCount: parsed.trip.passengerCount || prev.passengerCount,
+        passengerCount: extractedPax,
         cabinClass: parsed.trip.cabinClass || prev.cabinClass,
         customerName: prev.customerName, // preserve entered customer name
       }));
 
-      // Apply markup settings to calculate each flight tier's offer price
+      // Portal screenshots show total fare for all passengers; add markup PER passenger
       const flightsWithMarkup = parsed.flights.map((f) => {
-        const { finalFare } = calculateQuotedFare(f.baseFare, f.fareCategory, settings);
+        const portalBase =
+          f.offerPrice && f.offerPrice > 0 && f.offerPrice < f.baseFare ? f.offerPrice : f.baseFare;
+        const { finalFare } = calculateQuotedFare(portalBase, f.fareCategory, settings, extractedPax);
         return {
           ...f,
+          baseFare: portalBase,
           offerPrice: finalFare,
         };
       });
@@ -156,8 +176,8 @@ export default function FlightQuoteToolPage() {
 
   // Flight option management
   const handleAddOption = () => {
-    const defaultBase = 5000;
-    const { finalFare } = calculateQuotedFare(defaultBase, 'value', settings);
+    const defaultBase = 5000 * Math.max(1, trip.passengerCount || 1);
+    const { finalFare } = calculateQuotedFare(defaultBase, 'value', settings, trip.passengerCount);
     setFlightOptions((prev) => [
       ...prev,
       {
@@ -181,12 +201,13 @@ export default function FlightQuoteToolPage() {
       const copy = [...prev];
       const updated = { ...copy[index], [field]: value };
 
-      // If baseFare or fareCategory changed, automatically recalculate offerPrice using markup settings
+      // If baseFare or fareCategory changed, recalculate offerPrice with per-passenger markup
       if (field === 'baseFare' || field === 'fareCategory') {
         const { finalFare } = calculateQuotedFare(
           field === 'baseFare' ? Number(value) : updated.baseFare,
           field === 'fareCategory' ? value : updated.fareCategory,
-          settings
+          settings,
+          trip.passengerCount
         );
         updated.offerPrice = finalFare;
       }
@@ -203,7 +224,7 @@ export default function FlightQuoteToolPage() {
 
   const quoteText = generateWhatsAppQuoteText(trip, flightOptions, settings);
 
-  // Mobile Single-Button Share Action (PDF + Text Caption)
+  // Mobile Single-Button Share Action (PDF + Auto-Copy Caption Workaround)
   const handleShareAll = async () => {
     if (flightOptions.length === 0) return;
     setSharing(true);
@@ -211,35 +232,18 @@ export default function FlightQuoteToolPage() {
     const fileName = `TravelBzar_Quotation_${trip.fromCity.slice(0, 3)}_${trip.toCity.slice(0, 3)}.pdf`;
 
     try {
-      if (quotePdfBlob && typeof navigator !== 'undefined' && navigator.canShare) {
-        const file = new File([quotePdfBlob], fileName, { type: 'application/pdf' });
-        if (navigator.canShare({ files: [file] })) {
-          await navigator.share({
-            files: [file],
-            title: `Travel BZAR Flight Quote - ${trip.fromCity} to ${trip.toCity}`,
-            text: quoteText,
-          });
-          setSharing(false);
-          return;
-        }
-      }
-
-      // Fallback: download PDF & open WhatsApp
-      if (quotePdfUrl) {
-        const link = document.createElement('a');
-        link.href = quotePdfUrl;
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
-      const url = `https://wa.me/?text=${encodeURIComponent(quoteText)}`;
-      window.open(url, '_blank');
-    } catch (err: any) {
-      if (err.name !== 'AbortError') {
-        const url = `https://wa.me/?text=${encodeURIComponent(quoteText)}`;
-        window.open(url, '_blank');
-      }
+      await sharePdfWithAutoCopyCaption({
+        pdfBlob: quotePdfBlob,
+        pdfUrl: quotePdfUrl,
+        fileName,
+        title: `Travel BZAR Flight Quote - ${trip.fromCity} to ${trip.toCity}`,
+        captionText: quoteText,
+        onCopied: () => {
+          setCopiedSummary(true);
+          setTimeout(() => setCopiedSummary(false), 3000);
+        },
+        onToast: showToast,
+      });
     } finally {
       setSharing(false);
     }
@@ -247,13 +251,14 @@ export default function FlightQuoteToolPage() {
 
   // Emergency Copy Text Button
   const handleCopyTextOnly = async () => {
-    await navigator.clipboard.writeText(quoteText);
+    await copyTextToClipboard(quoteText);
     setCopiedSummary(true);
     setTimeout(() => setCopiedSummary(false), 2500);
   };
 
   return (
     <div className="py-6 sm:py-10 px-4 sm:px-6 lg:px-8 max-w-6xl mx-auto space-y-6">
+      <ShareToast message={toastMessage} onDismiss={dismissToast} />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -447,7 +452,11 @@ export default function FlightQuoteToolPage() {
                 <label className="text-[10px] text-slate-400 font-bold block uppercase mb-1">Passengers (Pax)</label>
                 <select
                   value={trip.passengerCount}
-                  onChange={(e) => setTrip({ ...trip, passengerCount: parseInt(e.target.value, 10) })}
+                  onChange={(e) => {
+                    const nextPax = Math.max(1, parseInt(e.target.value, 10) || 1);
+                    setTrip((prev) => ({ ...prev, passengerCount: nextPax }));
+                    setFlightOptions((prev) => recalculateOptionsWithMarkup(prev, settings, nextPax));
+                  }}
                   className="w-full font-bold px-3 py-2 rounded-xl border border-slate-300"
                 >
                   {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
@@ -510,7 +519,12 @@ export default function FlightQuoteToolPage() {
               </div>
             ) : (
               flightOptions.map((opt, idx) => {
-              const { finalFare, markupApplied } = calculateQuotedFare(opt.baseFare, opt.fareCategory, settings);
+              const { finalFare, markupApplied, perPaxMarkup } = calculateQuotedFare(
+                opt.baseFare,
+                opt.fareCategory,
+                settings,
+                trip.passengerCount
+              );
               const cancel = getCancellationFee(opt.airline, opt.fareCategory, settings);
               const offerPrice = opt.offerPrice && opt.offerPrice > 0 ? opt.offerPrice : finalFare;
 
@@ -584,16 +598,18 @@ export default function FlightQuoteToolPage() {
                         onChange={(e) => handleUpdateOption(idx, 'fareCategory', e.target.value)}
                         className="w-full font-bold px-2 py-1.5 rounded-lg border border-slate-300 bg-white"
                       >
-                        <option value="value">Value Fare (+₹{settings.valueMarkup})</option>
-                        <option value="sme">SME Corporate (+₹{settings.smeMarkup})</option>
-                        <option value="classic">Classic Fare (+₹{settings.classicMarkup})</option>
-                        <option value="flex">Flexi Plus (+₹{settings.flexMarkup})</option>
-                        <option value="special_non_refundable">Special Non-Refundable (+₹{settings.specialNonRefundableMarkup})</option>
+                        <option value="value">Value / Saver (+₹{settings.valueMarkup}/pax)</option>
+                        <option value="sme">SME / Corporate (+₹{settings.smeMarkup}/pax)</option>
+                        <option value="classic">Classic / Upfront (+₹{settings.classicMarkup}/pax)</option>
+                        <option value="flex">Flexi Plus (+₹{settings.flexMarkup}/pax)</option>
+                        <option value="special_non_refundable">Special Non-Ref (+₹{settings.specialNonRefundableMarkup}/pax)</option>
                       </select>
                     </div>
 
                     <div>
-                      <label className="text-[10px] text-slate-500 font-bold block uppercase mb-1">Portal Rate (Base)</label>
+                      <label className="text-[10px] text-slate-500 font-bold block uppercase mb-1">
+                        Portal Rate ({trip.passengerCount} Pax Total)
+                      </label>
                       <div className="relative">
                         <span className="absolute left-2.5 top-1.5 text-xs text-slate-400">₹</span>
                         <input
@@ -607,7 +623,7 @@ export default function FlightQuoteToolPage() {
 
                     <div>
                       <label className="text-[10px] text-[#078A32] font-black block uppercase mb-1">
-                        Offer Price (Base + Markup)
+                        Quoted Total (+₹{perPaxMarkup} × {trip.passengerCount})
                       </label>
                       <div className="relative">
                         <span className="absolute left-2.5 top-1.5 text-xs font-bold text-[#078A32]">₹</span>
@@ -621,8 +637,10 @@ export default function FlightQuoteToolPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
-                    <span>Inclusions: Cabin {opt.cabinBaggage || '7 Kg'} &middot; Check-in {opt.checkInBaggage || '15 Kg'}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1">
+                    <span>
+                      Markup: <strong className="text-[#078A32]">+₹{markupApplied.toLocaleString('en-IN')}</strong> (₹{perPaxMarkup}/pax &times; {trip.passengerCount}) &middot; Cabin {opt.cabinBaggage || '7 Kg'} &middot; Check-in {opt.checkInBaggage || '15 Kg'}
+                    </span>
                     <span className="font-bold text-slate-700">Cancellation: {cancel.note}</span>
                   </div>
                 </div>
@@ -725,7 +743,7 @@ export default function FlightQuoteToolPage() {
             </div>
 
             <p className="text-[11px] text-slate-400 text-center pt-1">
-              📱 Optimized for mobile: Tapping <strong>Share on WhatsApp</strong> attaches the branded quotation PDF and pre-fills the message in your chat.
+              📱 Optimized for mobile: Tapping <strong>Share on WhatsApp</strong> attaches the branded PDF and auto-copies the message—just tap <strong>Paste</strong> in WhatsApp&apos;s caption box.
             </p>
           </div>
         </div>

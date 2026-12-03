@@ -48,8 +48,8 @@ export const DEFAULT_AGENCY_BRANDING: AgencyBrandingConfig = {
 /**
  * Clean & Accurate IRCTC Electronic Reservation Slip (ERS) Branding:
  * 1. Zero out original agency XObject (e.g. /I2) directly in the PDF dictionary.
- * 2. Precision white mask over the middle branding zone (x: 175..335, y: 768..825).
- * 3. Draw Travel BZAR ultra-wide branding cleanly centered in that slot.
+ * 2. Precision white mask over the middle branding zone centered on the ticket frame.
+ * 3. Draw Travel BZAR ultra-wide branding horizontally centered and positioned below (ERS).
  * 4. Replace the bottom Agent Details box with Travel BZAR credentials.
  */
 export async function patchIrctcTrainTicketPdf(
@@ -64,6 +64,11 @@ export async function patchIrctcTrainTicketPdf(
   }
 
   const page1 = pages[0];
+  const { width: pageWidth } = page1.getSize();
+  // Ticket outer border in IRCTC ERS spans x: 11.84..586.77 (center ~299.3),
+  // matching the central arrow (/I4 at ~298.9). Slightly offset from pageWidth/2 (297.6) for visual symmetry.
+  const centerX = pageWidth / 2 + 1.5;
+
   const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
@@ -94,56 +99,61 @@ export async function patchIrctcTrainTicketPdf(
   }
 
   // 2. Precision white mask over the middle branding zone
+  // Sits cleanly below "Electronic Reservation Slip (ERS)" (y ~822.5) and above the arrow (y ~748.2)
+  const maskWidth = 170;
+  const maskX = centerX - maskWidth / 2;
+  const maskY = 758;
+  const maskHeight = 61;
+
   page1.drawRectangle({
-    x: 175,
-    y: 768,
-    width: 160,
-    height: 57,
+    x: maskX,
+    y: maskY,
+    width: maskWidth,
+    height: maskHeight,
     color: rgb(1, 1, 1),
   });
 
-  // 3. Draw Travel BZAR logo right in the middle
+  // 3. Draw Travel BZAR logo in perfect horizontal center, lowered comfortably below (ERS)
+  const drawTextFallback = () => {
+    const titleText = 'TRAVEL BZAR';
+    const subText = 'Premium Rail & Travel Concierge';
+    const titleWidth = helveticaBold.widthOfTextAtSize(titleText, 14);
+    const subWidth = helvetica.widthOfTextAtSize(subText, 7.5);
+    page1.drawText(titleText, {
+      x: centerX - titleWidth / 2,
+      y: 782,
+      size: 14,
+      font: helveticaBold,
+      color: rgb(0.04, 0.44, 0.22),
+    });
+    page1.drawText(subText, {
+      x: centerX - subWidth / 2,
+      y: 770,
+      size: 7.5,
+      font: helvetica,
+      color: rgb(0.2, 0.2, 0.2),
+    });
+  };
+
+  let logoDrawn = false;
   if (logoBytes && logoBytes.length > 0) {
     try {
       const embeddedLogo = await pdfDoc.embedPng(logoBytes);
       const dims = embeddedLogo.scaleToFit(145, 34);
       page1.drawImage(embeddedLogo, {
-        x: 175 + (160 - dims.width) / 2,
-        y: 768 + (57 - dims.height) / 2,
+        x: centerX - dims.width / 2,
+        y: 762,
         width: dims.width,
         height: dims.height,
       });
+      logoDrawn = true;
     } catch {
-      page1.drawText('TRAVEL BZAR', {
-        x: 215,
-        y: 795,
-        size: 14,
-        font: helveticaBold,
-        color: rgb(0.04, 0.44, 0.22),
-      });
-      page1.drawText('Premium Rail & Travel Concierge', {
-        x: 195,
-        y: 783,
-        size: 7.5,
-        font: helvetica,
-        color: rgb(0.2, 0.2, 0.2),
-      });
+      logoDrawn = false;
     }
-  } else {
-    page1.drawText('TRAVEL BZAR', {
-      x: 215,
-      y: 795,
-      size: 14,
-      font: helveticaBold,
-      color: rgb(0.04, 0.44, 0.22),
-    });
-    page1.drawText('Premium Rail & Travel Concierge', {
-      x: 195,
-      y: 783,
-      size: 7.5,
-      font: helvetica,
-      color: rgb(0.2, 0.2, 0.2),
-    });
+  }
+
+  if (!logoDrawn) {
+    drawTextFallback();
   }
 
   // 4. Precision Patch Agent Details Box at Bottom of Page 1
@@ -280,6 +290,44 @@ function indexOfSubarray(arr: Uint8Array, sub: number[], start = 0): number {
 }
 
 /**
+ * Extracts and normalizes a monetary fare value from strings containing currency symbols,
+ * Indian/international commas, and decimals (e.g., "Rs. 6,241.80" -> "6241.80", "6,105.00" -> "6105").
+ */
+export function normalizeTrainFare(raw: string | number | null | undefined): string {
+  if (raw === null || raw === undefined) return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+
+  // Match comma-grouped or plain digits with optional 1-2 decimal places
+  const match = str.match(/\d[\d,]*(?:\.\d{1,2})?/);
+  if (!match) return '';
+
+  const numericStr = match[0].replace(/,/g, '');
+  const parsed = Number.parseFloat(numericStr);
+  if (!Number.isFinite(parsed) || parsed < 0) return '';
+
+  return Number.isInteger(parsed) ? String(parsed) : parsed.toFixed(2);
+}
+
+/**
+ * Formats a normalized or user-edited fare string into INR display (e.g., "₹6,241.80").
+ */
+export function formatTrainFareINR(raw: string | number | null | undefined): string {
+  const normalized = normalizeTrainFare(raw);
+  if (!normalized) return 'Confirmed on Ticket';
+  const parsed = Number.parseFloat(normalized);
+  if (!Number.isFinite(parsed)) return 'Confirmed on Ticket';
+
+  return (
+    '₹' +
+    parsed.toLocaleString('en-IN', {
+      minimumFractionDigits: Number.isInteger(parsed) ? 0 : 2,
+      maximumFractionDigits: 2,
+    })
+  );
+}
+
+/**
  * Accurately parses IRCTC ticket data and complete passenger list dynamically from PDF tokens
  */
 export async function parseIrctcTrainTicketInsights(pdfBuffer: ArrayBuffer): Promise<IrctcTicketInsights> {
@@ -300,6 +348,9 @@ export async function parseIrctcTrainTicketInsights(pdfBuffer: ArrayBuffer): Pro
     passengers: [],
     rawText: tokens.join('\n'),
   };
+
+  let ticketFareFallback = '';
+  let hasExplicitTotalFare = false;
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
@@ -359,11 +410,27 @@ export async function parseIrctcTrainTicketInsights(pdfBuffer: ArrayBuffer): Pro
       insights.travelClass = tokens[i + 1].trim();
     }
 
-    // 9. Total Fare
-    if ((t === 'Total Fare' || t === 'Ticket Fare **') && tokens[i + 1]) {
-      const fareMatch = tokens[i + 1].match(/[\d,]+(?:\.\d+)?/);
-      if (fareMatch && !insights.totalFare) {
-        insights.totalFare = fareMatch[0].replace(/,/g, '');
+    // 9. Total Fare (prioritize all-inclusive "Total Fare" over base "Ticket Fare **")
+    if (/^Total\s*Fare\b/i.test(t)) {
+      const sameTokenRemainder = t.replace(/^Total\s*Fare(?:\s*\([^\)]*\))?\s*[:\-]?\s*/i, '');
+      const candidates = [sameTokenRemainder, tokens[i + 1], tokens[i + 2]];
+      for (const cand of candidates) {
+        const normalized = normalizeTrainFare(cand);
+        if (normalized) {
+          insights.totalFare = normalized;
+          hasExplicitTotalFare = true;
+          break;
+        }
+      }
+    } else if (/^Ticket\s*Fare\b/i.test(t) && !hasExplicitTotalFare && !ticketFareFallback) {
+      const sameTokenRemainder = t.replace(/^Ticket\s*Fare(?:\s*\([^\)]*\))?\s*[\*\s:\-]*/i, '');
+      const candidates = [sameTokenRemainder, tokens[i + 1], tokens[i + 2]];
+      for (const cand of candidates) {
+        const normalized = normalizeTrainFare(cand);
+        if (normalized) {
+          ticketFareFallback = normalized;
+          break;
+        }
       }
     }
 
@@ -412,11 +479,22 @@ export async function parseIrctcTrainTicketInsights(pdfBuffer: ArrayBuffer): Pro
     }
   }
 
-  // Fallback regex if stream tokens didn't catch PNR or passengers
+  // Fallback regex if stream tokens didn't catch PNR or Total Fare
+  const rawAll = tokens.join(' ');
   if (!insights.pnr) {
-    const rawAll = tokens.join(' ');
     const pnrMatch = rawAll.match(/\b([2-9]\d{9})\b/);
     if (pnrMatch) insights.pnr = pnrMatch[1];
+  }
+
+  if (!insights.totalFare) {
+    const totalFareMatch = rawAll.match(
+      /Total\s*Fare(?:\s*\([^\)]*\))?\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*(\d[\d,]*(?:\.\d{1,2})?)/i
+    );
+    if (totalFareMatch) {
+      insights.totalFare = normalizeTrainFare(totalFareMatch[1]);
+    } else if (ticketFareFallback) {
+      insights.totalFare = ticketFareFallback;
+    }
   }
 
   return insights;
@@ -445,7 +523,7 @@ export function generateTrainWhatsAppSummary(
     `• *Total Passengers:* ${paxCount}\n\n` +
     `👥 *PASSENGERS & STATUS:*\n` +
     `${paxLines}\n\n` +
-    `💰 *TOTAL FARE:* ${insights.totalFare ? '₹' + Number(insights.totalFare).toLocaleString('en-IN') : 'Confirmed on Ticket'}\n\n` +
+    `💰 *TOTAL FARE:* ${formatTrainFareINR(insights.totalFare)}\n\n` +
     `📄 *OFFICIAL E-TICKET:* Attached is your official branded Electronic Reservation Slip (ERS). Please carry a valid original Gov Photo ID during travel.\n\n` +
     `📞 *24x7 Rail Concierge Support:* ${agencyConfig.customerCareContact} | ${agencyConfig.customerCareEmail}\n` +
     `_Thank you for choosing Travel BZAR. Wish you a happy and comfortable journey!_`;

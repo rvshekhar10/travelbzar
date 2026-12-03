@@ -43,15 +43,17 @@ export async function POST(req: NextRequest) {
     const ocrText = ocrResult.data.text || '';
     await worker.terminate();
 
-    // 3. Also do a targeted threshold scan on the top header for Cities/Dates
+    // 3. Negated high-contrast crop on the top dark search bar (Route, Exact Date, Passenger Count)
     let headerText = '';
     try {
-      const topHeight = Math.round((meta.height || 1024) * 0.35);
+      const topHeight = Math.round((meta.height || 1024) * 0.24);
       const headerBuffer = await sharp(inputBuffer)
         .extract({ left: 0, top: 0, width: meta.width || 465, height: topHeight })
-        .resize(targetWidth, null)
+        .resize(targetWidth, null, { kernel: 'lanczos3' })
         .greyscale()
-        .threshold(165)
+        .negate()
+        .normalize()
+        .sharpen()
         .toBuffer();
 
       const headerWorker = await createWorker('eng', 1, {
@@ -61,10 +63,33 @@ export async function POST(req: NextRequest) {
       headerText = headerResult.data.text || '';
       await headerWorker.terminate();
     } catch (e) {
-      console.warn('Header specific threshold error:', e);
+      console.warn('Header specific negated scan error:', e);
     }
 
-    const combinedText = `${headerText}\n\n${ocrText}`;
+    // 4. Right-pane crop (skipping left filter sidebar) for cleaner SAVER / Flexi / Corporate fare cards
+    let cardsText = '';
+    try {
+      const imgW = meta.width || 465;
+      const imgH = meta.height || 1024;
+      const cropLeft = Math.round(imgW * 0.22);
+      const cropWidth = Math.max(100, imgW - cropLeft);
+      const cardsBuffer = await sharp(inputBuffer)
+        .extract({ left: cropLeft, top: Math.round(imgH * 0.14), width: cropWidth, height: Math.round(imgH * 0.8) })
+        .resize(Math.max(cropWidth * 3, 1400), null, { kernel: 'lanczos3' })
+        .greyscale()
+        .normalize()
+        .sharpen()
+        .toBuffer();
+
+      const cardsWorker = await createWorker('eng', 1, { workerPath });
+      const cardsResult = await cardsWorker.recognize(cardsBuffer);
+      cardsText = cardsResult.data.text || '';
+      await cardsWorker.terminate();
+    } catch (e) {
+      console.warn('Cards crop OCR scan error:', e);
+    }
+
+    const combinedText = `${headerText}\n\n${cardsText}\n\n${ocrText}`;
     const parsed = parseFlightDataFromOcr(combinedText);
 
     return NextResponse.json({

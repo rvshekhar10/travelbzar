@@ -36,11 +36,15 @@ import { scanHotelImage, fuseDualHotelData } from '@/services/ocrHotelService';
 import { extractHotelDataWithAI } from '@/services/aiOcrClientService';
 import { getStoredAISettings } from '@/services/aiSettingsService';
 import { getStoredMarkupSettings, MarkupSettings, DEFAULT_MARKUP_SETTINGS } from '@/services/flightQuoteService';
+import { copyTextToClipboard, sharePdfWithAutoCopyCaption } from '@/lib/utils/whatsappShare';
+import { ShareToast } from '@/components/common/ShareToast';
+import { useShareToast } from '@/hooks/useShareToast';
 
 export default function HotelQuoteToolPage() {
   const [settings, setSettings] = useState<MarkupSettings>(DEFAULT_MARKUP_SETTINGS);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const { toastMessage, showToast, dismissToast } = useShareToast();
 
   // 1. Hotel Details State (initialized empty; populated via screenshot OCR or manual entry)
   const [hotel, setHotel] = useState<HotelBookingDetails>({
@@ -196,54 +200,38 @@ export default function HotelQuoteToolPage() {
     settings.agencyLocation
   );
 
-  // Single-Click Mobile Share Action (PDF + Text Caption)
+  // Single-Click Mobile Share Action (PDF + Auto-Copy Caption Workaround)
   const handleShareAll = async () => {
     setSharing(true);
     const fileName = `TravelBzar_HotelQuote_${hotel.hotelName.slice(0, 15).replace(/\s+/g, '_')}.pdf`;
 
     try {
-      if (quotePdfBlob && typeof navigator !== 'undefined' && navigator.canShare) {
-        const file = new File([quotePdfBlob], fileName, { type: 'application/pdf' });
-        if (navigator.canShare({ files: [file] })) {
-          await navigator.share({
-            files: [file],
-            title: `Travel BZAR Hotel Quote - ${hotel.hotelName}`,
-            text: quoteText,
-          });
-          setSharing(false);
-          return;
-        }
-      }
-
-      // Desktop fallback
-      if (quotePdfUrl) {
-        const link = document.createElement('a');
-        link.href = quotePdfUrl;
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
-      const url = `https://wa.me/?text=${encodeURIComponent(quoteText)}`;
-      window.open(url, '_blank');
-    } catch (err: any) {
-      if (err.name !== 'AbortError') {
-        const url = `https://wa.me/?text=${encodeURIComponent(quoteText)}`;
-        window.open(url, '_blank');
-      }
+      await sharePdfWithAutoCopyCaption({
+        pdfBlob: quotePdfBlob,
+        pdfUrl: quotePdfUrl,
+        fileName,
+        title: `Travel BZAR Hotel Quote - ${hotel.hotelName}`,
+        captionText: quoteText,
+        onCopied: () => {
+          setCopiedSummary(true);
+          setTimeout(() => setCopiedSummary(false), 3000);
+        },
+        onToast: showToast,
+      });
     } finally {
       setSharing(false);
     }
   };
 
   const handleCopyTextOnly = async () => {
-    await navigator.clipboard.writeText(quoteText);
+    await copyTextToClipboard(quoteText);
     setCopiedSummary(true);
     setTimeout(() => setCopiedSummary(false), 2500);
   };
 
   return (
     <div className="py-6 sm:py-10 px-4 sm:px-6 lg:px-8 max-w-6xl mx-auto space-y-6">
+      <ShareToast message={toastMessage} onDismiss={dismissToast} />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -673,7 +661,7 @@ export default function HotelQuoteToolPage() {
             </div>
 
             <p className="text-[11px] text-slate-400 text-center pt-1">
-              📱 Optimized for mobile: Tapping <strong>Share on WhatsApp</strong> attaches the branded quotation PDF and pre-fills the message in your chat.
+              📱 Optimized for mobile: Tapping <strong>Share on WhatsApp</strong> attaches the branded PDF and auto-copies the message—just tap <strong>Paste</strong> in WhatsApp&apos;s caption box.
             </p>
           </div>
         </div>

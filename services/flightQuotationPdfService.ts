@@ -1,10 +1,17 @@
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { TripHeaderDetails, ExtractedFlightOption, MarkupSettings, calculateQuotedFare, getCancellationFee } from './flightQuoteService';
+import {
+  TB_PDF_COLORS,
+  cleanPdfText as clean,
+  loadTravelBzarPdfLogo,
+  drawTravelBzarPdfHeader,
+  drawTravelBzarPdfFooter,
+  drawTriColorAccentBar,
+} from './pdfBrandTheme';
 
 /**
  * Generates an official, high-resolution Travel BZAR Flight Quotation PDF document.
- * Includes complete sector, dates, live airline flight options, offer prices, inclusions,
- * and cancellation terms in Travel BZAR branding.
+ * Styled with the Travel BZAR tri-color palette (Blue, Green, Red) and actual logo.
  */
 export async function generateTravelBzarQuotationPdf(
   trip: TripHeaderDetails,
@@ -18,121 +25,55 @@ export async function generateTravelBzarQuotationPdf(
 
   const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const helveticaOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
 
-  // Palette
-  const navyDark = rgb(0.024, 0.106, 0.2); // #061B33
-  const primaryGreen = rgb(0.027, 0.541, 0.196); // #078A32
-  const slateDark = rgb(0.09, 0.13, 0.18);
-  const slateMuted = rgb(0.4, 0.45, 0.52);
-  const slateLightBorder = rgb(0.88, 0.9, 0.93);
-  const cardBg = rgb(0.97, 0.98, 0.99);
-  const pureWhite = rgb(1, 1, 1);
-
-  // Text cleaner
-  const clean = (str: string | undefined | null) =>
-    (str || '')
-      .replace(/[\u2013\u2014]/g, '-')
-      .replace(/[\u2192\u2794]/g, '->')
-      .replace(/[^\x20-\x7E]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-  // Logo Embedding
-  let logoImage: any = null;
-  try {
-    if (typeof window !== 'undefined') {
-      const resp = await fetch('/logo-wide.png');
-      if (resp.ok) {
-        const logoBuffer = await resp.arrayBuffer();
-        logoImage = await pdfDoc.embedPng(logoBuffer);
-      }
-    }
-  } catch (err) {
-    console.warn('Could not load logo for quotation PDF:', err);
-  }
+  const logoImage = await loadTravelBzarPdfLogo(pdfDoc);
 
   const left = 36;
   const right = width - 36;
   const contentWidth = right - left;
-  let cursorY = height - 36;
+  let cursorY = height - 32;
 
-  // 1. TOP BRAND HEADER
-  if (logoImage) {
-    const logoDims = logoImage.scale(0.24);
-    page.drawImage(logoImage, {
-      x: left,
-      y: cursorY - logoDims.height + 4,
-      width: logoDims.width,
-      height: logoDims.height,
-    });
-  } else {
-    page.drawText('TRAVEL BZAR', {
-      x: left,
-      y: cursorY - 14,
-      size: 18,
-      font: helveticaBold,
-      color: primaryGreen,
-    });
-    page.drawText('PREMIUM AIRLINE & MOBILITY CONCIERGE', {
-      x: left,
-      y: cursorY - 26,
-      size: 7.5,
-      font: helveticaBold,
-      color: navyDark,
-    });
-  }
+  const refDateStr = new Date()
+    .toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+    .toUpperCase();
 
-  // Right Header Meta
-  const title = 'FLIGHT QUOTATION';
-  const titleWidth = helveticaBold.widthOfTextAtSize(title, 13);
-  page.drawText(title, {
-    x: right - titleWidth,
-    y: cursorY - 12,
-    size: 13,
-    font: helveticaBold,
-    color: navyDark,
-  });
-
-  const refDateText = `DATE: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase()}`;
-  const refWidth = helvetica.widthOfTextAtSize(refDateText, 8);
-  page.drawText(refDateText, {
-    x: right - refWidth,
-    y: cursorY - 25,
-    size: 8,
-    font: helvetica,
-    color: slateMuted,
-  });
-
-  cursorY -= 48;
-
-  page.drawLine({
-    start: { x: left, y: cursorY },
-    end: { x: right, y: cursorY },
-    thickness: 1,
-    color: slateLightBorder,
+  // 1. TOP BRAND HEADER WITH ACTUAL LOGO & TRI-COLOR RIBBON
+  cursorY = drawTravelBzarPdfHeader({
+    page,
+    logoImage,
+    fontBold: helveticaBold,
+    fontRegular: helvetica,
+    left,
+    right,
+    topY: cursorY,
+    documentTitle: 'FLIGHT QUOTATION',
+    subtitleText: 'PREMIUM AIRLINE & MOBILITY CONCIERGE',
+    agencyName: settings.agencyName,
+    rightBadgeLabel: 'DATE',
+    rightBadgeValue: refDateStr,
   });
 
   cursorY -= 14;
 
   // 2. TRIP DETAILS SUMMARY STRIP
-  const tripBoxHeight = 54;
+  const tripBoxHeight = 56;
   page.drawRectangle({
     x: left,
     y: cursorY - tripBoxHeight,
     width: contentWidth,
     height: tripBoxHeight,
-    color: cardBg,
-    borderColor: slateLightBorder,
+    color: TB_PDF_COLORS.softBlueBg,
+    borderColor: TB_PDF_COLORS.slateLightBorder,
     borderWidth: 1,
   });
 
+  // Blue left accent bar
   page.drawRectangle({
     x: left,
     y: cursorY - tripBoxHeight,
     width: 4,
     height: tripBoxHeight,
-    color: primaryGreen,
+    color: TB_PDF_COLORS.brandBlue,
   });
 
   const colWidth = contentWidth / 5;
@@ -140,88 +81,107 @@ export async function generateTravelBzarQuotationPdf(
   // Col 1: Trip Type & Customer
   page.drawText(trip.customerName ? clean(`For: ${trip.customerName}`) : 'Flight Enquiry', {
     x: left + 14,
-    y: cursorY - 16,
+    y: cursorY - 17,
     size: 9,
     font: helveticaBold,
-    color: slateDark,
+    color: TB_PDF_COLORS.navyDark,
   });
   page.drawText(clean(`${trip.tripType === 'return' ? 'ROUND TRIP' : 'ONE WAY'} · ${trip.cabinClass}`), {
     x: left + 14,
-    y: cursorY - 29,
+    y: cursorY - 30,
     size: 7.5,
     font: helvetica,
-    color: slateMuted,
+    color: TB_PDF_COLORS.slateMuted,
   });
   page.drawText('VERIFIED LIVE RATES', {
     x: left + 14,
-    y: cursorY - 42,
-    size: 7.5,
+    y: cursorY - 44,
+    size: 7.2,
     font: helveticaBold,
-    color: primaryGreen,
+    color: TB_PDF_COLORS.primaryGreen,
   });
 
   // Col 2: FROM
-  page.drawText('FROM', { x: left + colWidth + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText(clean(trip.fromCity), { x: left + colWidth + 8, y: cursorY - 32, size: 11, font: helveticaBold, color: navyDark });
+  page.drawText('FROM', { x: left + colWidth + 8, y: cursorY - 17, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandBlue });
+  page.drawText(clean(trip.fromCity || 'TBD'), { x: left + colWidth + 8, y: cursorY - 34, size: 11, font: helveticaBold, color: TB_PDF_COLORS.navyDark });
 
   // Col 3: TO
-  page.drawText('TO', { x: left + colWidth * 2 + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText(clean(trip.toCity), { x: left + colWidth * 2 + 8, y: cursorY - 32, size: 11, font: helveticaBold, color: navyDark });
+  page.drawText('TO', { x: left + colWidth * 2 + 8, y: cursorY - 17, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandBlue });
+  page.drawText(clean(trip.toCity || 'TBD'), { x: left + colWidth * 2 + 8, y: cursorY - 34, size: 11, font: helveticaBold, color: TB_PDF_COLORS.navyDark });
 
   // Col 4: DATES
-  page.drawText('TRAVEL DATE(S)', { x: left + colWidth * 3 + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: slateMuted });
+  page.drawText('TRAVEL DATE(S)', { x: left + colWidth * 3 + 8, y: cursorY - 17, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandBlue });
   const dateStr = trip.tripType === 'return' && trip.returnDate
     ? `${clean(trip.departDate)} - ${clean(trip.returnDate)}`
-    : clean(trip.departDate);
-  page.drawText(dateStr, { x: left + colWidth * 3 + 8, y: cursorY - 32, size: 9.5, font: helveticaBold, color: slateDark });
+    : clean(trip.departDate || 'TBD');
+  page.drawText(dateStr, { x: left + colWidth * 3 + 8, y: cursorY - 34, size: 9, font: helveticaBold, color: TB_PDF_COLORS.slateDark });
 
-  // Col 5: PASSENGERS
-  page.drawText('PASSENGERS', { x: left + colWidth * 4 + 8, y: cursorY - 16, size: 7.5, font: helveticaBold, color: slateMuted });
-  page.drawText(`${trip.passengerCount} Pax`, { x: left + colWidth * 4 + 8, y: cursorY - 32, size: 11, font: helveticaBold, color: slateDark });
+  // Col 5: PASSENGERS (with Red highlight)
+  page.drawText('PASSENGERS', { x: left + colWidth * 4 + 8, y: cursorY - 17, size: 7.5, font: helveticaBold, color: TB_PDF_COLORS.brandRed });
+  page.drawText(`${trip.passengerCount} Pax`, { x: left + colWidth * 4 + 8, y: cursorY - 34, size: 11, font: helveticaBold, color: TB_PDF_COLORS.navyDark });
 
-  cursorY -= tripBoxHeight + 18;
+  cursorY -= tripBoxHeight + 16;
 
-  // 3. AVAILABLE FLIGHT OPTIONS
+  // 3. AVAILABLE FLIGHT OPTIONS HEADER
   page.drawText('RECOMMENDED FLIGHT OPTIONS', {
     x: left,
     y: cursorY,
     size: 10,
     font: helveticaBold,
-    color: navyDark,
+    color: TB_PDF_COLORS.brandBlue,
   });
 
-  cursorY -= 12;
+  const liveTag = 'LIVE QUOTE · SUBJECT TO SEAT AVAILABILITY';
+  const liveTagW = helveticaBold.widthOfTextAtSize(liveTag, 7);
+  page.drawText(liveTag, {
+    x: right - liveTagW,
+    y: cursorY + 1,
+    size: 7,
+    font: helveticaBold,
+    color: TB_PDF_COLORS.brandRed,
+  });
 
-  flights.forEach((opt, idx) => {
-    const { finalFare } = calculateQuotedFare(opt.baseFare, opt.fareCategory, settings);
-    const offerPrice = opt.offerPrice && opt.offerPrice > 0 ? opt.offerPrice : finalFare;
-    const totalPaxPrice = offerPrice * trip.passengerCount;
+  cursorY -= 10;
+
+  const paxCount = Math.max(1, trip.passengerCount || 1);
+
+  flights.slice(0, 5).forEach((opt, idx) => {
+    const { finalFare } = calculateQuotedFare(opt.baseFare, opt.fareCategory, settings, paxCount);
+    const totalOfferPrice = opt.offerPrice && opt.offerPrice > 0 ? opt.offerPrice : finalFare;
+    const perPaxOfferPrice = Math.round(totalOfferPrice / paxCount);
     const cancel = getCancellationFee(opt.airline, opt.fareCategory, settings);
 
-    const cardHeight = 88;
+    const cardHeight = 90;
     page.drawRectangle({
       x: left,
       y: cursorY - cardHeight,
       width: contentWidth,
       height: cardHeight,
-      color: pureWhite,
-      borderColor: slateLightBorder,
+      color: TB_PDF_COLORS.pureWhite,
+      borderColor: TB_PDF_COLORS.slateLightBorder,
       borderWidth: 1,
     });
 
-    // Option Header Strip inside card
+    // Option Header Strip inside card (Navy/Blue tinted)
     page.drawRectangle({
       x: left,
       y: cursorY - 24,
       width: contentWidth,
       height: 24,
-      color: cardBg,
+      color: TB_PDF_COLORS.cardBg,
+    });
+    page.drawRectangle({
+      x: left,
+      y: cursorY - 24,
+      width: 4,
+      height: 24,
+      color: TB_PDF_COLORS.primaryGreen,
     });
     page.drawLine({
       start: { x: left, y: cursorY - 24 },
       end: { x: right, y: cursorY - 24 },
       thickness: 1,
-      color: slateLightBorder,
+      color: TB_PDF_COLORS.slateLightBorder,
     });
 
     // Airline & Flight No
@@ -230,28 +190,37 @@ export async function generateTravelBzarQuotationPdf(
       y: cursorY - 16,
       size: 9.5,
       font: helveticaBold,
-      color: slateDark,
+      color: TB_PDF_COLORS.navyDark,
     });
 
-    // Fare Category Badge
+    // Fare Category Badge Pill (Red for non-refundable, Green/Blue for standard/flex)
+    const isSpecial = opt.fareCategory === 'special_non_refundable';
     const catName =
       opt.fareCategory === 'sme'
-        ? 'SME Corporate Fare'
-        : opt.fareCategory === 'special_non_refundable'
-        ? 'Special Non-Refundable'
+        ? 'SME CORPORATE'
+        : isSpecial
+        ? 'SPECIAL NON-REFUNDABLE'
         : opt.fareCategory === 'flex'
-        ? 'Flexi Plus'
+        ? 'FLEXI PLUS'
         : opt.fareCategory === 'classic'
-        ? 'Classic'
-        : 'Value Saver';
+        ? 'CLASSIC FARE'
+        : 'VALUE SAVER';
 
-    const catBadgeWidth = helveticaBold.widthOfTextAtSize(catName, 8);
+    const catTextW = helveticaBold.widthOfTextAtSize(catName, 7);
+    const catPillW = catTextW + 12;
+    page.drawRectangle({
+      x: right - catPillW - 10,
+      y: cursorY - 19,
+      width: catPillW,
+      height: 14,
+      color: isSpecial ? TB_PDF_COLORS.softRedBg : opt.fareCategory === 'sme' ? TB_PDF_COLORS.softBlueBg : TB_PDF_COLORS.softGreenBg,
+    });
     page.drawText(catName, {
-      x: right - catBadgeWidth - 12,
-      y: cursorY - 16,
-      size: 8,
+      x: right - catPillW - 4,
+      y: cursorY - 14.5,
+      size: 7,
       font: helveticaBold,
-      color: primaryGreen,
+      color: isSpecial ? TB_PDF_COLORS.brandRed : opt.fareCategory === 'sme' ? TB_PDF_COLORS.brandBlue : TB_PDF_COLORS.primaryGreen,
     });
 
     // Departure & Arrival times
@@ -261,38 +230,40 @@ export async function generateTravelBzarQuotationPdf(
       y: timeY,
       size: 15,
       font: helveticaBold,
-      color: slateDark,
+      color: TB_PDF_COLORS.navyDark,
     });
-    page.drawText(clean(trip.fromCity), {
+    page.drawText(clean(trip.fromCity || 'Origin'), {
       x: left + 14,
       y: timeY - 14,
       size: 8,
       font: helvetica,
-      color: slateMuted,
+      color: TB_PDF_COLORS.slateMuted,
     });
 
-    // Flight route duration
+    // Flight route duration with Blue/Green/Red visual connector
     const midX = left + 175;
     page.drawText(clean(opt.duration || '2h 10m'), {
       x: midX - 20,
       y: timeY + 6,
       size: 7.5,
-      font: helvetica,
-      color: slateMuted,
+      font: helveticaBold,
+      color: TB_PDF_COLORS.brandBlue,
     });
     page.drawLine({
-      start: { x: midX - 35, y: timeY - 2 },
-      end: { x: midX + 35, y: timeY - 2 },
-      thickness: 1,
-      color: slateLightBorder,
+      start: { x: midX - 38, y: timeY - 2 },
+      end: { x: midX + 38, y: timeY - 2 },
+      thickness: 1.5,
+      color: TB_PDF_COLORS.brandBlue,
     });
-    page.drawCircle({ x: midX, y: timeY - 2, size: 2.5, color: primaryGreen });
+    page.drawCircle({ x: midX - 38, y: timeY - 2, size: 2.5, color: TB_PDF_COLORS.primaryGreen });
+    page.drawCircle({ x: midX, y: timeY - 2, size: 3, color: TB_PDF_COLORS.brandRed });
+    page.drawCircle({ x: midX + 38, y: timeY - 2, size: 2.5, color: TB_PDF_COLORS.primaryGreen });
     page.drawText(clean(opt.stops || 'Non-stop'), {
       x: midX - 18,
-      y: timeY - 12,
+      y: timeY - 13,
       size: 7.5,
       font: helveticaBold,
-      color: slateMuted,
+      color: TB_PDF_COLORS.primaryGreen,
     });
 
     // Arrival time
@@ -301,135 +272,130 @@ export async function generateTravelBzarQuotationPdf(
       y: timeY,
       size: 15,
       font: helveticaBold,
-      color: slateDark,
+      color: TB_PDF_COLORS.navyDark,
     });
-    page.drawText(clean(trip.toCity), {
+    page.drawText(clean(trip.toCity || 'Destination'), {
       x: left + 245,
       y: timeY - 14,
       size: 8,
       font: helvetica,
-      color: slateMuted,
+      color: TB_PDF_COLORS.slateMuted,
     });
 
-    // Pricing box on the right of card
-    const priceBoxX = right - 160;
-    page.drawText('OFFER PRICE', {
+    // Soft-Green Highlighted Offer Price Panel on the right
+    const priceBoxX = right - 170;
+    page.drawRectangle({
+      x: priceBoxX - 8,
+      y: cursorY - 68,
+      width: 170,
+      height: 40,
+      color: TB_PDF_COLORS.softGreenBg,
+      borderColor: TB_PDF_COLORS.primaryGreen,
+      borderWidth: 0.75,
+    });
+
+    page.drawText(paxCount > 1 ? `TOTAL (${paxCount} PAX)` : 'OFFER PRICE', {
       x: priceBoxX,
       y: timeY + 5,
-      size: 7.5,
+      size: 7,
       font: helveticaBold,
-      color: slateMuted,
+      color: TB_PDF_COLORS.brandBlue,
     });
 
-    const priceText = `INR ${offerPrice.toLocaleString('en-IN')}`;
+    const priceText = `INR ${totalOfferPrice.toLocaleString('en-IN')}`;
     page.drawText(priceText, {
       x: priceBoxX,
-      y: timeY - 10,
-      size: 14,
+      y: timeY - 9,
+      size: 13.5,
       font: helveticaBold,
-      color: primaryGreen,
+      color: TB_PDF_COLORS.primaryGreen,
     });
 
-    const paxTotalText = trip.passengerCount > 1
-      ? `Total (${trip.passengerCount} Pax): INR ${totalPaxPrice.toLocaleString('en-IN')}`
+    const paxTotalText = paxCount > 1
+      ? `All ${paxCount} Pax (~INR ${perPaxOfferPrice.toLocaleString('en-IN')}/pax)`
       : 'Per Adult / All Inclusive';
     page.drawText(clean(paxTotalText), {
       x: priceBoxX,
-      y: timeY - 22,
-      size: 7,
-      font: helvetica,
-      color: slateMuted,
+      y: timeY - 20,
+      size: 6.8,
+      font: helveticaBold,
+      color: TB_PDF_COLORS.slateMuted,
     });
 
     // Inclusions & Cancellation footer strip inside the card
-    const inclY = cursorY - 76;
-    const inclText = `Inclusions: Cabin ${opt.cabinBaggage || '7 Kg'} · Check-in ${opt.checkInBaggage || '15 Kg'}${opt.mealIncluded ? ' · Meal Included' : ''}${opt.seatIncluded ? ' · Free Seat' : ''}  |  Cancellation: ${clean(cancel.note)}`;
-    page.drawText(inclText, {
-      x: left + 14,
+    const inclY = cursorY - 80;
+    const inclLeft = clean(`Baggage: Cabin ${opt.cabinBaggage || '7 Kg'} · Check-in ${opt.checkInBaggage || '15 Kg'}${opt.mealIncluded ? ' · Meal' : ''}${opt.seatIncluded ? ' · Seat' : ''}`);
+    page.drawText(inclLeft, {
+      x: left + 12,
       y: inclY,
       size: 7,
       font: helvetica,
-      color: slateMuted,
+      color: TB_PDF_COLORS.slateDark,
     });
 
-    cursorY -= cardHeight + 10;
-  });
-
-  cursorY -= 8;
-
-  // 4. IMPORTANT TERMS & BOOKING INSTRUCTIONS
-  page.drawText('IMPORTANT BOOKING NOTES', {
-    x: left,
-    y: cursorY,
-    size: 9.5,
-    font: helveticaBold,
-    color: navyDark,
-  });
-
-  cursorY -= 14;
-
-  const notes = [
-    'Airfares and seat inventory are live and subject to airline availability at the time of final ticketing.',
-    'Instant booking confirmation & verified e-ticket delivered directly to your WhatsApp.',
-    'Cancellation, reschedule and date change penalties are governed by individual airline fare rules.',
-    'Government photo ID is mandatory for airport entry and check-in for all passengers.',
-  ];
-
-  notes.forEach((note) => {
-    page.drawCircle({ x: left + 5, y: cursorY + 2.5, size: 2, color: primaryGreen });
-    page.drawText(note, {
-      x: left + 14,
-      y: cursorY,
-      size: 7.5,
-      font: helvetica,
-      color: slateMuted,
+    const cancelText = clean(`Cancel: ${cancel.note}`);
+    const cancelW = helveticaBold.widthOfTextAtSize(cancelText, 7);
+    page.drawText(cancelText, {
+      x: right - cancelW - 10,
+      y: inclY,
+      size: 7,
+      font: helveticaBold,
+      color: TB_PDF_COLORS.brandRed,
     });
-    cursorY -= 13;
+
+    cursorY -= cardHeight + 9;
   });
+
+  // 4. IMPORTANT TERMS & BOOKING INSTRUCTIONS (render only if space permits cleanly above footer)
+  if (cursorY > 140) {
+    cursorY -= 4;
+    drawTriColorAccentBar(page, left, cursorY + 8, 90, 2);
+    page.drawText('IMPORTANT BOOKING NOTES', {
+      x: left,
+      y: cursorY - 4,
+      size: 9,
+      font: helveticaBold,
+      color: TB_PDF_COLORS.brandBlue,
+    });
+
+    cursorY -= 16;
+
+    const notes = [
+      'Airfares and seat inventory are live and subject to airline availability at the time of final ticketing.',
+      'Instant booking confirmation & verified e-ticket delivered directly to your WhatsApp.',
+      'Cancellation, reschedule and date change penalties are governed by individual airline fare rules.',
+      'Government photo ID is mandatory for airport entry and check-in for all passengers.',
+    ];
+
+    notes.forEach((note, i) => {
+      if (cursorY < 95) return;
+      const dotColor = i === 0 ? TB_PDF_COLORS.brandRed : i % 2 === 1 ? TB_PDF_COLORS.primaryGreen : TB_PDF_COLORS.brandBlue;
+      page.drawCircle({ x: left + 5, y: cursorY + 2.5, size: 2, color: dotColor });
+      page.drawText(note, {
+        x: left + 14,
+        y: cursorY,
+        size: 7.4,
+        font: helvetica,
+        color: TB_PDF_COLORS.slateMuted,
+      });
+      cursorY -= 12.5;
+    });
+  }
 
   // 5. BOTTOM BRAND CONCIERGE BANNER
-  const bottomBannerHeight = 44;
-  page.drawRectangle({
-    x: left,
-    y: 36,
-    width: contentWidth,
-    height: bottomBannerHeight,
-    color: navyDark,
-  });
-
-  page.drawRectangle({
-    x: left,
-    y: 36 + bottomBannerHeight - 2,
-    width: contentWidth,
-    height: 2,
-    color: primaryGreen,
-  });
-
-  page.drawText(`${settings.agencyName.toUpperCase()} · FLIGHT & AIRPORT CONCIERGE`, {
-    x: left + 14,
-    y: 36 + 25,
-    size: 8,
-    font: helveticaBold,
-    color: pureWhite,
-  });
-  page.drawText(`24x7 Helpline: ${settings.agencyPhone} | ${settings.agencyLocation}`, {
-    x: left + 14,
-    y: 36 + 12,
-    size: 7,
-    font: helvetica,
-    color: rgb(0.75, 0.82, 0.9),
-  });
-
-  const callToAction = 'REPLY ON WHATSAPP TO CONFIRM';
-  const ctaWidth = helveticaBold.widthOfTextAtSize(callToAction, 7.5);
-  page.drawText(callToAction, {
-    x: right - ctaWidth - 14,
-    y: 36 + 18,
-    size: 7.5,
-    font: helveticaBold,
-    color: primaryGreen,
+  drawTravelBzarPdfFooter({
+    page,
+    fontBold: helveticaBold,
+    fontRegular: helvetica,
+    left,
+    right,
+    bottomY: 32,
+    agencyName: settings.agencyName,
+    agencyPhone: settings.agencyPhone,
+    agencyLocation: settings.agencyLocation,
+    tagline: 'FLIGHT & AIRPORT CONCIERGE',
+    ctaText: 'REPLY TO CONFIRM',
   });
 
   return await pdfDoc.save();
 }
-

@@ -19,6 +19,11 @@ import {
   Plane,
   Hotel,
   FileText,
+  Activity,
+  CreditCard,
+  RefreshCw,
+  Zap,
+  Info,
 } from 'lucide-react';
 import {
   AISettings,
@@ -29,6 +34,25 @@ import {
   saveStoredAISettings,
 } from '@/services/aiSettingsService';
 
+interface KeyUsageData {
+  keyLabel?: string;
+  usage?: number; // USD
+  limit?: number | null; // USD
+  isFreeTier?: boolean;
+  rateLimit?: {
+    requests?: number;
+    interval?: string;
+  } | null;
+  modelInfo?: {
+    id: string;
+    name: string;
+    contextLength: number;
+    promptPricing: string;
+    completionPricing: string;
+    isFree: boolean;
+  } | null;
+}
+
 export default function AISettingsPage() {
   const [settings, setSettings] = useState<AISettings>(DEFAULT_AI_SETTINGS);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -36,19 +60,59 @@ export default function AISettingsPage() {
   const [testingModel, setTestingModel] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
+  // Live Usage and Limits State
+  const [fetchingUsage, setFetchingUsage] = useState(false);
+  const [usageData, setUsageData] = useState<KeyUsageData | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+
   useEffect(() => {
     async function load() {
       const s = await getStoredAISettings();
       setSettings(s);
+      if (s.apiKey && s.provider === 'openrouter') {
+        fetchLiveUsage(s.apiKey, s.model);
+      }
     }
     load();
   }, []);
+
+  const fetchLiveUsage = async (apiKey: string, modelId?: string) => {
+    if (!apiKey) return;
+    setFetchingUsage(true);
+    setUsageError(null);
+
+    try {
+      const res = await fetch('/api/ai-usage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiKey,
+          model: modelId || settings.model,
+        }),
+      });
+
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setUsageData(data);
+      } else {
+        setUsageError(data.error || 'Failed to fetch usage from OpenRouter');
+      }
+    } catch (err: any) {
+      setUsageError(err.message || 'Network error fetching usage');
+    } finally {
+      setFetchingUsage(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     await saveStoredAISettings(settings);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
+
+    if (settings.apiKey && settings.provider === 'openrouter') {
+      fetchLiveUsage(settings.apiKey, settings.model);
+    }
   };
 
   const handleTestConnection = async () => {
@@ -83,10 +147,14 @@ export default function AISettingsPage() {
           success: true,
           message: `Connection Verified! Model ${data.model} successfully extracted data structure.`,
         });
+        // Refresh usage after test
+        if (settings.provider === 'openrouter') {
+          fetchLiveUsage(settings.apiKey, settings.model);
+        }
       } else {
         setTestResult({
           success: false,
-          message: data.error || 'Failed to connect with selected AI model.',
+          message: data.error || 'Failed to connect with selected AI model. If using free models, OpenRouter queues may be busy or rate-limited; switch to OpenAI GPT-4o Mini.',
         });
       }
     } catch (err: any) {
@@ -112,7 +180,7 @@ export default function AISettingsPage() {
             AI OCR & Vision Settings
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Empower your Flight, Hotel, and Ticket OCR tools with OpenRouter and recommended free Nemotron models for 100% precise document reading.
+            Empower your Flight, Hotel, and Train OCR tools with live usage tracking and high-accuracy models.
           </p>
         </div>
 
@@ -129,7 +197,101 @@ export default function AISettingsPage() {
           >
             Hotel Quote
           </Link>
+          <Link
+            href="/owner/tools/train-ticket"
+            className="text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-2 rounded-xl transition-colors"
+          >
+            Train Ticket
+          </Link>
         </div>
+      </div>
+
+      {/* Live Model Usage & Limits Card */}
+      <div className="bg-gradient-to-br from-slate-900 to-[#061B33] text-white p-6 rounded-3xl shadow-lg border border-slate-800 space-y-5">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2.5">
+            <Activity className="w-5 h-5 text-emerald-400" />
+            <div>
+              <h2 className="text-sm font-black text-white">Live Usage & Quota Limits</h2>
+              <p className="text-[11px] text-slate-400">Real-time stats from OpenRouter for your active key & model</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => fetchLiveUsage(settings.apiKey, settings.model)}
+            disabled={fetchingUsage || !settings.apiKey}
+            className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${fetchingUsage ? 'animate-spin text-emerald-400' : ''}`} />
+            Refresh Usage
+          </button>
+        </div>
+
+        {/* Usage Metrics Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <div className="bg-slate-800/60 p-4 rounded-2xl border border-slate-700/80">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+              API Credits Spent
+            </span>
+            <div className="text-2xl font-black text-emerald-400">
+              ${usageData?.usage !== undefined ? usageData.usage.toFixed(4) : '0.0000'}
+            </div>
+            <span className="text-[10px] text-slate-400 mt-1 block">
+              {usageData?.isFreeTier ? 'Free Tier Account Active' : 'Paid Balance / Usage'}
+            </span>
+          </div>
+
+          <div className="bg-slate-800/60 p-4 rounded-2xl border border-slate-700/80">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+              Spending Limit
+            </span>
+            <div className="text-2xl font-black text-white">
+              {usageData?.limit !== null && usageData?.limit !== undefined
+                ? `$${usageData.limit.toFixed(2)}`
+                : 'Unlimited / Pay-as-you-go'}
+            </div>
+            <span className="text-[10px] text-slate-400 mt-1 block">
+              Configured on OpenRouter
+            </span>
+          </div>
+
+          <div className="bg-slate-800/60 p-4 rounded-2xl border border-slate-700/80">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+              Active Model Rate
+            </span>
+            <div className="text-sm font-black text-amber-300 truncate">
+              {settings.model.split('/')[1] || settings.model}
+            </div>
+            <span className="text-[10px] text-slate-300 mt-1 block">
+              {settings.model === 'openai/gpt-4o-mini' 
+                ? '~$0.00015 / 1K tokens (Pennies per 100 quotes)' 
+                : settings.model.endsWith(':free') 
+                ? 'Free Tier (Subject to provider queue limits)' 
+                : 'Standard Commercial Tier'}
+            </span>
+          </div>
+        </div>
+
+        {/* Free-Tier Advice Notice */}
+        <div className="bg-amber-950/40 border border-amber-800/60 p-3.5 rounded-2xl text-[11px] text-amber-200 flex items-start gap-2.5">
+          <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <strong>Why are some free models currently not responding?</strong>
+            <p className="text-amber-300/90 leading-relaxed">
+              OpenRouter's free-tier models (like Nemotron Free or Llama Free) share a public queue that frequently gets saturated or experiences rate limits during peak hours. Furthermore, some free variants only support text prompts without image vision.
+              <br />
+              <strong>Recommendation:</strong> <strong>OpenAI GPT-4o Mini</strong> is extremely cheap (roughly ₹0.02 - ₹0.05 per 50 quotations), offers 100% uninterrupted uptime, and provides highest accuracy for both mobile screenshots and complex PDF tickets.
+            </p>
+          </div>
+        </div>
+
+        {usageError && (
+          <div className="text-xs text-rose-300 bg-rose-950/40 border border-rose-800/60 p-3 rounded-xl flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{usageError}</span>
+          </div>
+        )}
       </div>
 
       <form onSubmit={handleSave} className="space-y-6">
@@ -192,7 +354,7 @@ export default function AISettingsPage() {
               rel="noopener noreferrer"
               className="text-[11px] font-bold text-[#078A32] hover:underline flex items-center gap-1"
             >
-              <span>Get Free OpenRouter Key</span>
+              <span>Get OpenRouter API Key</span>
               <ExternalLink className="w-3 h-3" />
             </a>
           </div>
@@ -208,7 +370,7 @@ export default function AISettingsPage() {
                 onChange={(e) => setSettings({ ...settings, provider: e.target.value as AIProvider })}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-bold bg-white text-slate-800 focus:border-emerald-500"
               >
-                <option value="openrouter">OpenRouter (Recommended - Hundreds of Models & Free Options)</option>
+                <option value="openrouter">OpenRouter (Unified Gateway for OpenAI, Gemini & Open Models)</option>
                 <option value="openai">OpenAI Direct</option>
                 <option value="groq">Groq High-Speed API</option>
                 <option value="custom">Custom OpenAI-Compatible Endpoint</option>
@@ -225,7 +387,11 @@ export default function AISettingsPage() {
                   type={showApiKey ? 'text' : 'password'}
                   placeholder="sk-or-v1-..."
                   value={settings.apiKey}
-                  onChange={(e) => setSettings({ ...settings, apiKey: e.target.value.trim() })}
+                  onChange={(e) => {
+                    const key = e.target.value.trim();
+                    setSettings({ ...settings, apiKey: key });
+                    if (key.length > 20) fetchLiveUsage(key, settings.model);
+                  }}
                   className="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-xs bg-white text-slate-800 focus:border-emerald-500"
                 />
                 <button
@@ -260,10 +426,10 @@ export default function AISettingsPage() {
           <div className="flex items-center justify-between pb-3 border-b border-slate-100">
             <div className="flex items-center gap-2">
               <Cpu className="w-4 h-4 text-[#078A32]" />
-              <h3 className="text-sm font-black text-[#061B33]">Model Selection (Recommended: Nemotron Free)</h3>
+              <h3 className="text-sm font-black text-[#061B33]">Model Selection & Pricing Limits</h3>
             </div>
             <span className="text-[10px] font-bold bg-emerald-100 text-[#078A32] px-2 py-0.5 rounded-md">
-              Zero Cost Models Available
+              Reliable Models
             </span>
           </div>
 
@@ -273,7 +439,10 @@ export default function AISettingsPage() {
               return (
                 <div
                   key={m.id}
-                  onClick={() => setSettings({ ...settings, model: m.id })}
+                  onClick={() => {
+                    setSettings({ ...settings, model: m.id });
+                    if (settings.apiKey) fetchLiveUsage(settings.apiKey, m.id);
+                  }}
                   className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex flex-col justify-between ${
                     isSelected
                       ? 'border-[#078A32] bg-emerald-50/60 shadow-xs'
@@ -283,17 +452,23 @@ export default function AISettingsPage() {
                   <div>
                     <div className="flex items-center justify-between gap-1 mb-1">
                       <span className="text-xs font-black text-slate-900">{m.name}</span>
-                      {m.isFree && (
-                        <span className="text-[9px] font-extrabold uppercase bg-emerald-600 text-white px-1.5 py-0.2 rounded">
-                          FREE
-                        </span>
-                      )}
+                      <span className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded ${
+                        m.badge === 'RECOMMENDED' 
+                          ? 'bg-[#078A32] text-white' 
+                          : m.badge === 'FLAGSHIP'
+                          ? 'bg-purple-600 text-white'
+                          : m.isFree
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-700 text-white'
+                      }`}>
+                        {m.badge || (m.isFree ? 'FREE' : 'PAID')}
+                      </span>
                     </div>
                     <p className="text-[11px] text-slate-500 leading-snug">{m.description}</p>
                   </div>
-                  <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
+                  <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-500">
                     <span className="font-mono truncate max-w-[170px]">{m.id}</span>
-                    <span className="font-bold text-slate-600">{m.contextLength}</span>
+                    <span className="font-semibold text-emerald-800">{m.costPer1k}</span>
                   </div>
                 </div>
               );
@@ -307,9 +482,12 @@ export default function AISettingsPage() {
             </label>
             <input
               type="text"
-              placeholder="e.g. nvidia/nemotron-4-340b-instruct:free or anthropic/claude-3.5-sonnet"
+              placeholder="e.g. openai/gpt-4o-mini or anthropic/claude-3.5-sonnet"
               value={settings.model}
-              onChange={(e) => setSettings({ ...settings, model: e.target.value.trim() })}
+              onChange={(e) => {
+                const mod = e.target.value.trim();
+                setSettings({ ...settings, model: mod });
+              }}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs bg-white text-slate-800"
             />
           </div>

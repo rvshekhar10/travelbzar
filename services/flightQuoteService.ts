@@ -205,17 +205,31 @@ export function getCancellationFee(
 export function calculateQuotedFare(
   baseFare: number,
   fareCategory: ExtractedFlightOption['fareCategory'],
-  settings: MarkupSettings
-): { finalFare: number; markupApplied: number } {
-  let markup = settings.valueMarkup;
-  if (fareCategory === 'sme') markup = settings.smeMarkup;
-  else if (fareCategory === 'classic') markup = settings.classicMarkup;
-  else if (fareCategory === 'flex') markup = settings.flexMarkup;
-  else if (fareCategory === 'special_non_refundable') markup = settings.specialNonRefundableMarkup;
+  settings: MarkupSettings,
+  passengerCount: number = 1
+): {
+  finalFare: number;
+  markupApplied: number;
+  perPaxMarkup: number;
+  perPaxFare: number;
+} {
+  const pax = Math.max(1, passengerCount || 1);
+  let perPaxMarkup = settings.valueMarkup;
+  if (fareCategory === 'sme') perPaxMarkup = settings.smeMarkup;
+  else if (fareCategory === 'classic') perPaxMarkup = settings.classicMarkup;
+  else if (fareCategory === 'flex') perPaxMarkup = settings.flexMarkup;
+  else if (fareCategory === 'special_non_refundable') perPaxMarkup = settings.specialNonRefundableMarkup;
+
+  // Portal fare is for all passengers combined, so add markup per passenger
+  const markupApplied = Math.round(perPaxMarkup * pax);
+  const finalFare = Math.round(baseFare + markupApplied);
+  const perPaxFare = Math.round(finalFare / pax);
 
   return {
-    finalFare: Math.round(baseFare + markup),
-    markupApplied: markup,
+    finalFare,
+    markupApplied,
+    perPaxMarkup,
+    perPaxFare,
   };
 }
 
@@ -243,10 +257,12 @@ export function generateWhatsAppQuoteText(
   text += `👥 *Passengers:* ${trip.passengerCount} Pax\n`;
   text += `───────────────────────\n\n`;
 
+  const paxCount = Math.max(1, trip.passengerCount || 1);
+
   options.forEach((opt, idx) => {
-    const { finalFare } = calculateQuotedFare(opt.baseFare, opt.fareCategory, settings);
-    const offerPrice = opt.offerPrice && opt.offerPrice > 0 ? opt.offerPrice : finalFare;
-    const totalFare = offerPrice * trip.passengerCount;
+    const { finalFare } = calculateQuotedFare(opt.baseFare, opt.fareCategory, settings, paxCount);
+    const totalFare = opt.offerPrice && opt.offerPrice > 0 ? opt.offerPrice : finalFare;
+    const perPaxFare = Math.round(totalFare / paxCount);
     const cancel = getCancellationFee(opt.airline, opt.fareCategory, settings);
 
     const categoryTitle =
@@ -263,11 +279,11 @@ export function generateWhatsAppQuoteText(
     text += `*Option ${idx + 1}: ${opt.airline}* (${opt.flightNumber || 'Direct'})\n`;
     text += `🕒 *Time:* ${opt.departureTime || '--:--'} ➔ ${opt.arrivalTime || '--:--'}${opt.duration ? ` (${opt.duration})` : ''}\n`;
     text += `🏷️ *Fare Type:* ${categoryTitle}\n`;
-    text += `💰 *Offer Price:* *₹${offerPrice.toLocaleString('en-IN')}/pax*`;
-    if (trip.passengerCount > 1) {
-      text += ` (Total: *₹${totalFare.toLocaleString('en-IN')}*)`;
+    if (paxCount > 1) {
+      text += `💰 *Offer Price (${paxCount} Pax Total):* *₹${totalFare.toLocaleString('en-IN')}* (~₹${perPaxFare.toLocaleString('en-IN')}/pax)\n`;
+    } else {
+      text += `💰 *Offer Price:* *₹${totalFare.toLocaleString('en-IN')}/pax*\n`;
     }
-    text += `\n`;
 
     // Inclusions
     const inclusions: string[] = [];

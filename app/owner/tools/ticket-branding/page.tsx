@@ -30,6 +30,9 @@ import {
 import { extractTicketInsightsWithAI } from '@/services/aiOcrClientService';
 import { getStoredAISettings } from '@/services/aiSettingsService';
 import { renderTicketToCanvas } from '@/services/ticketImageService';
+import { copyTextToClipboard, sharePdfWithAutoCopyCaption } from '@/lib/utils/whatsappShare';
+import { ShareToast } from '@/components/common/ShareToast';
+import { useShareToast } from '@/hooks/useShareToast';
 
 export default function TicketBrandingToolPage() {
   const [originalFile, setOriginalFile] = useState<File | null>(null);
@@ -137,8 +140,9 @@ export default function TicketBrandingToolPage() {
   const whatsAppSummaryText = ticket ? generateTicketWhatsAppSummary(ticket) : '';
 
   const [sharing, setSharing] = useState(false);
+  const { toastMessage, showToast, dismissToast } = useShareToast();
 
-  // Single Master Share Action optimized for Mobile Phone & WhatsApp
+  // Single Master Share Action optimized for Mobile Phone & WhatsApp (Auto-Copy Caption Workaround)
   const handleShareAll = async () => {
     if (!ticket) return;
     setSharing(true);
@@ -146,39 +150,18 @@ export default function TicketBrandingToolPage() {
     const fileName = `TravelBzar_ETicket_${ticket.pnr}.pdf`;
 
     try {
-      // 1. Mobile Phone Native Share (iOS Safari, Android Chrome):
-      // Directly opens WhatsApp with the attached PDF file AND the formatted text caption in one go
-      if (brandedPdfBlob && typeof navigator !== 'undefined' && navigator.canShare) {
-        const file = new File([brandedPdfBlob], fileName, { type: 'application/pdf' });
-        if (navigator.canShare({ files: [file] })) {
-          await navigator.share({
-            files: [file],
-            title: `Travel BZAR E-Ticket - ${ticket.pnr}`,
-            text: whatsAppSummaryText,
-          });
-          setSharing(false);
-          return;
-        }
-      }
-
-      // 2. Fallback for Desktop/unsupported browsers:
-      // Download PDF and open WhatsApp Web with text
-      if (brandedPdfUrl) {
-        const link = document.createElement('a');
-        link.href = brandedPdfUrl;
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
-      const url = `https://wa.me/?text=${encodeURIComponent(whatsAppSummaryText)}`;
-      window.open(url, '_blank');
-    } catch (err: any) {
-      if (err.name !== 'AbortError') {
-        console.warn('Share error, opening WhatsApp URL fallback:', err);
-        const url = `https://wa.me/?text=${encodeURIComponent(whatsAppSummaryText)}`;
-        window.open(url, '_blank');
-      }
+      await sharePdfWithAutoCopyCaption({
+        pdfBlob: brandedPdfBlob,
+        pdfUrl: brandedPdfUrl,
+        fileName,
+        title: `Travel BZAR E-Ticket - ${ticket.pnr}`,
+        captionText: whatsAppSummaryText,
+        onCopied: () => {
+          setCopiedSummary(true);
+          setTimeout(() => setCopiedSummary(false), 3000);
+        },
+        onToast: showToast,
+      });
     } finally {
       setSharing(false);
     }
@@ -187,13 +170,14 @@ export default function TicketBrandingToolPage() {
   // Emergency Copy Text Button
   const handleCopyTextOnly = async () => {
     if (!ticket) return;
-    await navigator.clipboard.writeText(whatsAppSummaryText);
+    await copyTextToClipboard(whatsAppSummaryText);
     setCopiedSummary(true);
     setTimeout(() => setCopiedSummary(false), 2500);
   };
 
   return (
     <div className="py-6 sm:py-10 px-4 sm:px-6 lg:px-8 max-w-6xl mx-auto space-y-6">
+      <ShareToast message={toastMessage} onDismiss={dismissToast} />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -612,7 +596,7 @@ export default function TicketBrandingToolPage() {
             </div>
 
             <p className="text-[11px] text-slate-400 text-center pt-1">
-              📱 Optimized for mobile: Tapping <strong>Share on WhatsApp</strong> attaches the branded PDF and pastes the itinerary text directly into your chat.
+              📱 Optimized for mobile: Tapping <strong>Share on WhatsApp</strong> attaches the branded PDF and auto-copies the itinerary text—just tap <strong>Paste</strong> in WhatsApp&apos;s caption box.
             </p>
           </div>
         </div>

@@ -18,14 +18,20 @@ import {
 } from '@/services/trainTicketService';
 import { extractTrainTicketInsightsWithAI } from '@/services/aiOcrClientService';
 import { getStoredAISettings } from '@/services/aiSettingsService';
-import { Bot, Sliders } from 'lucide-react';
+import { Bot, Sliders, Share2 } from 'lucide-react';
+import { copyTextToClipboard, sharePdfWithAutoCopyCaption } from '@/lib/utils/whatsappShare';
+import { ShareToast } from '@/components/common/ShareToast';
+import { useShareToast } from '@/hooks/useShareToast';
 
 export default function TrainTicketBrandingPage() {
   const [file, setFile] = useState<File | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [brandedPdfUrl, setBrandedPdfUrl] = useState<string | null>(null);
+  const [brandedPdfBlob, setBrandedPdfBlob] = useState<Blob | null>(null);
   const [brandedPdfBytes, setBrandedPdfBytes] = useState<Uint8Array | null>(null);
   const [copySuccess, setCopySuccess] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const { toastMessage, showToast, dismissToast } = useShareToast();
   const [clientPhone, setClientPhone] = useState('');
   const [showAgencyEdit, setShowAgencyEdit] = useState(false);
   const [agencyConfig, setAgencyConfig] = useState<AgencyBrandingConfig>(DEFAULT_AGENCY_BRANDING);
@@ -92,6 +98,7 @@ export default function TrainTicketBrandingPage() {
     setFile(uploadedFile);
     setIsProcessing(true);
     setBrandedPdfUrl(null);
+    setBrandedPdfBlob(null);
     setBrandedPdfBytes(null);
 
     try {
@@ -116,6 +123,7 @@ export default function TrainTicketBrandingPage() {
       // Create blob URL for in-browser preview & download
       const blob = new Blob([patchedBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
+      setBrandedPdfBlob(blob);
       setBrandedPdfUrl(url);
 
       // 2. Parse details for WhatsApp message summary (AI Powered or Fast JS Stream)
@@ -154,24 +162,34 @@ export default function TrainTicketBrandingPage() {
 
   const whatsappText = generateTrainWhatsAppSummary(insights, agencyConfig);
 
-  const handleCopyText = () => {
-    navigator.clipboard.writeText(whatsappText);
+  const handleCopyText = async () => {
+    await copyTextToClipboard(whatsappText);
     setCopySuccess(true);
     setTimeout(() => setCopySuccess(false), 2500);
   };
 
-  const handleSendWhatsApp = () => {
-    // Automatically trigger PDF download so owner has the file ready to attach
-    handleDownload();
+  const handleSendWhatsApp = async () => {
+    setSharing(true);
+    const baseName = file?.name?.replace(/\.pdf$/i, '') || insights.pnr || 'IRCTC_Ticket';
+    const fileName = `TravelBzar_${baseName}.pdf`;
 
-    // Clean phone number
-    const cleanPhone = clientPhone.replace(/\D/g, '');
-    const encoded = encodeURIComponent(whatsappText);
-    const waUrl = cleanPhone 
-      ? `https://wa.me/${cleanPhone.startsWith('91') ? cleanPhone : '91' + cleanPhone}?text=${encoded}`
-      : `https://wa.me/?text=${encoded}`;
-    
-    window.open(waUrl, '_blank');
+    try {
+      await sharePdfWithAutoCopyCaption({
+        pdfBlob: brandedPdfBlob,
+        pdfUrl: brandedPdfUrl,
+        fileName,
+        title: `Travel BZAR Train Ticket - ${insights.pnr || 'ERS'}`,
+        captionText: whatsappText,
+        phone: clientPhone,
+        onCopied: () => {
+          setCopySuccess(true);
+          setTimeout(() => setCopySuccess(false), 3000);
+        },
+        onToast: showToast,
+      });
+    } finally {
+      setSharing(false);
+    }
   };
 
   const updatePassenger = (index: number, field: keyof IrctcPassenger, val: string) => {
@@ -207,6 +225,7 @@ export default function TrainTicketBrandingPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 pb-28">
+      <ShareToast message={toastMessage} onDismiss={dismissToast} />
       {/* Top Header */}
       <div className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
@@ -669,10 +688,11 @@ export default function TrainTicketBrandingPage() {
 
               <button
                 onClick={handleSendWhatsApp}
-                className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all hover:scale-[1.02]"
+                disabled={sharing || !brandedPdfUrl}
+                className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#20BA5A] disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all hover:scale-[1.02] cursor-pointer"
               >
-                <Send className="w-4 h-4" />
-                Share on WhatsApp (Download & Chat)
+                <Share2 className="w-4 h-4" />
+                {sharing ? 'Preparing Share...' : 'Share on WhatsApp (PDF + Text)'}
               </button>
             </div>
           </div>

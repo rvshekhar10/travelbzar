@@ -1,5 +1,13 @@
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import zlib from 'zlib';
+import {
+  TB_PDF_COLORS,
+  cleanPdfText,
+  loadTravelBzarPdfLogo,
+  drawTravelBzarPdfHeader,
+  drawTravelBzarPdfFooter,
+  drawTriColorAccentBar,
+} from './pdfBrandTheme';
 
 export interface PassengerDetail {
   name: string;
@@ -350,6 +358,7 @@ export async function parsePdfTicketInsights(pdfBuffer: ArrayBuffer): Promise<Ti
 
 /**
  * Generates an updated Travel BZAR branded e-ticket PDF using pdf-lib.
+ * Includes the actual Travel BZAR logo on a crisp white surface and Blue / Green / Red brand highlights.
  */
 export async function generateTravelBzarBrandedPdf(
   originalPdfBuffer: ArrayBuffer,
@@ -360,259 +369,303 @@ export async function generateTravelBzarBrandedPdf(
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const page = doc.addPage([595.28, 841.89]); // A4 Portrait
+  const { width, height } = page.getSize();
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
 
-  const primaryDark = rgb(6 / 255, 27 / 255, 51 / 255);
-  const brandGreen = rgb(7 / 255, 138 / 255, 50 / 255);
-  const accentLight = rgb(245 / 255, 247 / 255, 245 / 255);
-  const textDark = rgb(19 / 255, 34 / 255, 56 / 255);
-  const textMuted = rgb(100 / 255, 116 / 255, 139 / 255);
-  const borderGrey = rgb(226 / 255, 232 / 255, 240 / 255);
+  const logoImage = await loadTravelBzarPdfLogo(doc);
+  const left = 36;
+  const right = width - 36;
+  const contentWidth = right - left;
 
-  const clean = (s: string | undefined): string =>
-    (s || '').replace(/[\u2013\u2014]/g, '-').replace(/[^\x00-\x7F]/g, '');
+  const clean = (s: string | undefined): string => cleanPdfText(s);
 
-  let y = 800;
+  // 1. Branded Header with actual Travel BZAR logo on white surface & Blue/Green/Red accent ribbon
+  let y = drawTravelBzarPdfHeader({
+    page,
+    logoImage,
+    fontBold,
+    fontRegular,
+    left,
+    right,
+    topY: height - 32,
+    documentTitle: 'CONFIRMED E-TICKET',
+    subtitleText: 'OFFICIAL E-TICKET & TRAVEL ITINERARY',
+    agencyName,
+    rightBadgeLabel: ticket.pnr ? 'PNR' : 'STATUS',
+    rightBadgeValue: ticket.pnr || ticket.status || 'CONFIRMED',
+  });
 
-  // Header Bar
+  y -= 16;
+
+  // 2. Flight Segment Card (Blue accent bar, Green Confirmed badge, Red route dot/highlight)
+  const segHeight = 96;
   page.drawRectangle({
-    x: 36,
-    y: y - 50,
-    width: 523,
-    height: 60,
-    color: primaryDark,
-  });
-
-  page.drawText(clean(agencyName.toUpperCase()), {
-    x: 52,
-    y: y - 20,
-    size: 16,
-    font: fontBold,
-    color: rgb(1, 1, 1),
-  });
-
-  page.drawText(clean('OFFICIAL E-TICKET & TRAVEL ITINERARY'), {
-    x: 52,
-    y: y - 36,
-    size: 8,
-    font: fontRegular,
-    color: rgb(148 / 255, 163 / 255, 184 / 255),
-  });
-
-  if (ticket.pnr) {
-    page.drawText('BOOKING PNR', {
-      x: 430,
-      y: y - 18,
-      size: 7,
-      font: fontRegular,
-      color: rgb(148 / 255, 163 / 255, 184 / 255),
-    });
-    page.drawText(clean(ticket.pnr), {
-      x: 430,
-      y: y - 36,
-      size: 14,
-      font: fontBold,
-      color: brandGreen,
-    });
-  }
-
-  y -= 75;
-
-  // Flight Segment Card
-  page.drawRectangle({
-    x: 36,
-    y: y - 90,
-    width: 523,
-    height: 90,
-    color: accentLight,
-    borderColor: borderGrey,
+    x: left,
+    y: y - segHeight,
+    width: contentWidth,
+    height: segHeight,
+    color: TB_PDF_COLORS.softBlueBg,
+    borderColor: TB_PDF_COLORS.slateLightBorder,
     borderWidth: 1,
   });
 
-  page.drawText(clean(`${ticket.airline} ${ticket.flightNumber}`.trim()), {
-    x: 52,
+  page.drawRectangle({
+    x: left,
+    y: y - segHeight,
+    width: 4,
+    height: segHeight,
+    color: TB_PDF_COLORS.brandBlue,
+  });
+
+  page.drawText(clean(`${ticket.airline} ${ticket.flightNumber}`.trim() || 'CONFIRMED FLIGHT'), {
+    x: left + 16,
     y: y - 22,
     size: 12,
     font: fontBold,
-    color: primaryDark,
+    color: TB_PDF_COLORS.navyDark,
   });
 
-  page.drawText(clean(`Status: ${ticket.status || 'CONFIRMED'}`), {
-    x: 430,
-    y: y - 22,
-    size: 9,
+  if (ticket.travelDate) {
+    page.drawText(clean(ticket.travelDate), {
+      x: left + 16,
+      y: y - 34,
+      size: 8,
+      font: fontBold,
+      color: TB_PDF_COLORS.brandBlue,
+    });
+  }
+
+  // Confirmed Pill (Green)
+  const statusStr = clean(ticket.status || 'CONFIRMED');
+  const statusW = fontBold.widthOfTextAtSize(statusStr, 8) + 14;
+  page.drawRectangle({
+    x: right - statusW - 14,
+    y: y - 26,
+    width: statusW,
+    height: 15,
+    color: TB_PDF_COLORS.primaryGreen,
+  });
+  page.drawText(statusStr, {
+    x: right - statusW - 7,
+    y: y - 21.5,
+    size: 8,
     font: fontBold,
-    color: brandGreen,
+    color: TB_PDF_COLORS.pureWhite,
   });
 
   // Departure & Arrival
   page.drawText(clean(ticket.originCode || 'DEP'), {
-    x: 52,
-    y: y - 48,
-    size: 16,
+    x: left + 16,
+    y: y - 56,
+    size: 17,
     font: fontBold,
-    color: textDark,
+    color: TB_PDF_COLORS.navyDark,
   });
   if (ticket.departureTime) {
     page.drawText(clean(ticket.departureTime), {
-      x: 52,
-      y: y - 62,
+      x: left + 16,
+      y: y - 70,
       size: 10,
       font: fontBold,
-      color: primaryDark,
+      color: TB_PDF_COLORS.brandBlue,
     });
   }
   if (ticket.originCity) {
     page.drawText(clean(ticket.originCity), {
-      x: 52,
-      y: y - 76,
+      x: left + 16,
+      y: y - 83,
       size: 8,
       font: fontRegular,
-      color: textMuted,
+      color: TB_PDF_COLORS.slateMuted,
     });
   }
 
-  page.drawText('------->', {
-    x: 260,
-    y: y - 52,
-    size: 10,
-    font: fontBold,
-    color: textMuted,
+  // Center Route Connector (Blue line + Green endpoints + Red flight midpoint)
+  const midX = left + contentWidth / 2;
+  page.drawLine({
+    start: { x: midX - 55, y: y - 53 },
+    end: { x: midX + 55, y: y - 53 },
+    thickness: 1.5,
+    color: TB_PDF_COLORS.brandBlue,
   });
+  page.drawCircle({ x: midX - 55, y: y - 53, size: 2.8, color: TB_PDF_COLORS.primaryGreen });
+  page.drawCircle({ x: midX, y: y - 53, size: 3.5, color: TB_PDF_COLORS.brandRed });
+  page.drawCircle({ x: midX + 55, y: y - 53, size: 2.8, color: TB_PDF_COLORS.primaryGreen });
+
+  const stopLabel = clean(ticket.stops || 'NON STOP');
+  const stopW = fontBold.widthOfTextAtSize(stopLabel, 7.5);
+  page.drawText(stopLabel, {
+    x: midX - stopW / 2,
+    y: y - 45,
+    size: 7.5,
+    font: fontBold,
+    color: TB_PDF_COLORS.brandRed,
+  });
+
   if (ticket.duration) {
-    page.drawText(clean(ticket.duration), {
-      x: 265,
-      y: y - 66,
+    const durStr = clean(ticket.duration);
+    const durW = fontBold.widthOfTextAtSize(durStr, 8);
+    page.drawText(durStr, {
+      x: midX - durW / 2,
+      y: y - 67,
       size: 8,
-      font: fontRegular,
-      color: textMuted,
+      font: fontBold,
+      color: TB_PDF_COLORS.primaryGreen,
     });
   }
 
   page.drawText(clean(ticket.destCode || 'ARR'), {
-    x: 430,
-    y: y - 48,
-    size: 16,
+    x: right - 125,
+    y: y - 56,
+    size: 17,
     font: fontBold,
-    color: textDark,
+    color: TB_PDF_COLORS.navyDark,
   });
   if (ticket.arrivalTime) {
     page.drawText(clean(ticket.arrivalTime), {
-      x: 430,
-      y: y - 62,
+      x: right - 125,
+      y: y - 70,
       size: 10,
       font: fontBold,
-      color: primaryDark,
+      color: TB_PDF_COLORS.brandBlue,
     });
   }
   if (ticket.destTerminalCity) {
     page.drawText(clean(ticket.destTerminalCity), {
-      x: 430,
-      y: y - 76,
+      x: right - 125,
+      y: y - 83,
       size: 8,
       font: fontRegular,
-      color: textMuted,
+      color: TB_PDF_COLORS.slateMuted,
     });
   }
 
-  y -= 115;
+  y -= segHeight + 20;
 
-  // Passenger Table
+  // 3. Passenger Table (Brand Blue Header)
   page.drawText('PASSENGER DETAILS', {
-    x: 36,
+    x: left,
     y: y,
-    size: 9,
+    size: 9.5,
     font: fontBold,
-    color: primaryDark,
+    color: TB_PDF_COLORS.brandBlue,
   });
-  y -= 15;
+  y -= 12;
 
   page.drawRectangle({
-    x: 36,
-    y: y - 18,
-    width: 523,
-    height: 18,
-    color: primaryDark,
+    x: left,
+    y: y - 20,
+    width: contentWidth,
+    height: 20,
+    color: TB_PDF_COLORS.brandBlue,
   });
-  page.drawText('Name', { x: 44, y: y - 13, size: 8, font: fontBold, color: rgb(1, 1, 1) });
-  page.drawText('Category', { x: 250, y: y - 13, size: 8, font: fontBold, color: rgb(1, 1, 1) });
-  page.drawText('Seat', { x: 370, y: y - 13, size: 8, font: fontBold, color: rgb(1, 1, 1) });
-  page.drawText('PNR', { x: 470, y: y - 13, size: 8, font: fontBold, color: rgb(1, 1, 1) });
-  y -= 20;
+  page.drawText('Name', { x: left + 10, y: y - 13, size: 8, font: fontBold, color: TB_PDF_COLORS.pureWhite });
+  page.drawText('Category', { x: 250, y: y - 13, size: 8, font: fontBold, color: TB_PDF_COLORS.pureWhite });
+  page.drawText('Seat', { x: 370, y: y - 13, size: 8, font: fontBold, color: TB_PDF_COLORS.pureWhite });
+  page.drawText('PNR', { x: 470, y: y - 13, size: 8, font: fontBold, color: TB_PDF_COLORS.pureWhite });
+  y -= 21;
 
-  for (const pax of ticket.passengers) {
+  for (let i = 0; i < ticket.passengers.length; i++) {
+    const pax = ticket.passengers[i];
     page.drawRectangle({
-      x: 36,
-      y: y - 18,
-      width: 523,
-      height: 18,
-      color: rgb(255 / 255, 255 / 255, 255 / 255),
-      borderColor: borderGrey,
+      x: left,
+      y: y - 19,
+      width: contentWidth,
+      height: 19,
+      color: i % 2 === 0 ? TB_PDF_COLORS.pureWhite : TB_PDF_COLORS.cardBg,
+      borderColor: TB_PDF_COLORS.slateLightBorder,
       borderWidth: 0.5,
     });
-    page.drawText(clean(pax.name), { x: 44, y: y - 13, size: 8, font: fontBold, color: textDark });
-    page.drawText(clean(pax.type), { x: 250, y: y - 13, size: 8, font: fontRegular, color: textMuted });
-    page.drawText(clean(pax.seat), { x: 370, y: y - 13, size: 8, font: fontRegular, color: textMuted });
-    page.drawText(clean(pax.pnr), { x: 470, y: y - 13, size: 8, font: fontRegular, color: textMuted });
-    y -= 19;
+    page.drawText(clean(pax.name), { x: left + 10, y: y - 13, size: 8, font: fontBold, color: TB_PDF_COLORS.slateDark });
+    page.drawText(clean(pax.type), { x: 250, y: y - 13, size: 8, font: fontRegular, color: TB_PDF_COLORS.slateMuted });
+    page.drawText(clean(pax.seat), { x: 370, y: y - 13, size: 8, font: fontBold, color: TB_PDF_COLORS.primaryGreen });
+    page.drawText(clean(pax.pnr), { x: 470, y: y - 13, size: 8, font: fontBold, color: TB_PDF_COLORS.brandBlue });
+    y -= 20;
   }
 
-  y -= 15;
+  y -= 18;
 
-  // Fare Details
+  // 4. Fare Details (Soft Green Highlight Card)
   page.drawText('FARE BREAKDOWN', {
-    x: 36,
+    x: left,
     y: y,
-    size: 9,
+    size: 9.5,
     font: fontBold,
-    color: primaryDark,
+    color: TB_PDF_COLORS.brandBlue,
   });
-  y -= 15;
+  y -= 12;
 
   page.drawRectangle({
-    x: 36,
-    y: y - 45,
-    width: 523,
-    height: 45,
-    color: accentLight,
-    borderColor: borderGrey,
+    x: left,
+    y: y - 48,
+    width: contentWidth,
+    height: 48,
+    color: TB_PDF_COLORS.softGreenBg,
+    borderColor: TB_PDF_COLORS.primaryGreen,
     borderWidth: 1,
   });
-  page.drawText('Total Paid Fare:', { x: 50, y: y - 25, size: 10, font: fontBold, color: textDark });
-  page.drawText(clean(ticket.totalFare), { x: 420, y: y - 25, size: 12, font: fontBold, color: brandGreen });
-  page.drawText(clean(ticket.fareCurrencyNote), { x: 50, y: y - 38, size: 7, font: fontRegular, color: textMuted });
-
-  y -= 70;
-
-  // Footer notes & agency contact
-  page.drawRectangle({
-    x: 36,
-    y: y - 60,
-    width: 523,
-    height: 60,
-    color: primaryDark,
-  });
-  page.drawText(`ISSUED BY: ${clean(agencyName)} CONCIERGE`, {
-    x: 50,
-    y: y - 22,
-    size: 9,
-    font: fontBold,
-    color: rgb(1, 1, 1),
-  });
-  page.drawText(`Phone: ${clean(agencyPhone)} | Office: ${clean(agencyLocation)}`, {
-    x: 50,
-    y: y - 36,
-    size: 8,
+  page.drawText('Total Paid Fare:', { x: left + 14, y: y - 24, size: 10, font: fontBold, color: TB_PDF_COLORS.navyDark });
+  const fareStr = clean(ticket.totalFare || 'CONFIRMED');
+  const fareW = fontBold.widthOfTextAtSize(fareStr, 13);
+  page.drawText(fareStr, { x: right - fareW - 14, y: y - 24, size: 13, font: fontBold, color: TB_PDF_COLORS.primaryGreen });
+  page.drawText(clean(ticket.fareCurrencyNote || 'Inclusive of all airline taxes & fees'), {
+    x: left + 14,
+    y: y - 39,
+    size: 7.5,
     font: fontRegular,
-    color: rgb(203 / 255, 213 / 255, 225 / 255),
+    color: TB_PDF_COLORS.slateMuted,
   });
-  page.drawText('For flight check-in assistance or reschedule, contact Travel BZAR Support.', {
-    x: 50,
-    y: y - 48,
-    size: 7,
-    font: fontRegular,
-    color: rgb(148 / 255, 163 / 255, 184 / 255),
+
+  y -= 66;
+
+  // 5. Important Airport Advisory (Red highlight box)
+  if (y > 120) {
+    drawTriColorAccentBar(page, left, y + 4, 90, 2);
+    page.drawText('BOARDING & TRAVEL ADVISORY', {
+      x: left,
+      y: y - 8,
+      size: 8.5,
+      font: fontBold,
+      color: TB_PDF_COLORS.brandRed,
+    });
+    y -= 20;
+    const notes = ticket.importantInfoNotes?.slice(0, 3) || [
+      'Carry a valid original Government-issued photo ID for airport security & boarding.',
+      'Web check-in opens 48 hours prior to departure; boarding gates close 25 mins prior.',
+    ];
+    notes.forEach((n, idx) => {
+      if (y < 92) return;
+      page.drawCircle({
+        x: left + 5,
+        y: y + 2.5,
+        size: 2,
+        color: idx === 0 ? TB_PDF_COLORS.brandRed : TB_PDF_COLORS.primaryGreen,
+      });
+      page.drawText(clean(n), {
+        x: left + 14,
+        y,
+        size: 7.5,
+        font: fontRegular,
+        color: TB_PDF_COLORS.slateMuted,
+      });
+      y -= 13;
+    });
+  }
+
+  // 6. Footer Banner with Tri-Color Brand Accent
+  drawTravelBzarPdfFooter({
+    page,
+    fontBold,
+    fontRegular,
+    left,
+    right,
+    bottomY: 32,
+    agencyName,
+    agencyPhone,
+    agencyLocation,
+    tagline: 'AIRLINE TICKETING & CONCIERGE',
+    ctaText: '24x7 FLIGHT SUPPORT',
   });
 
   return await doc.save();

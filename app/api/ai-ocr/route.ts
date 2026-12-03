@@ -16,8 +16,20 @@ interface AIRequestPayload {
 }
 
 const FLIGHT_SYSTEM_PROMPT = `You are an expert OCR & travel data extraction AI for travel agency Travel BZAR.
-You receive screenshots of flight search engines (MakeMyTrip Partner, EaseMyTrip, IndiGo agent, etc.) or raw OCR text.
-Your job is to extract trip route and flight option tiers accurately into strictly valid JSON.
+You receive screenshots of flight search engines (MakeMyTrip Partner / myPartner, EaseMyTrip, IndiGo agent, etc.) or raw OCR text.
+Your job is to extract the exact trip route, exact departure/return dates, exact passenger count, and ALL visible fare option tiers into strictly valid JSON.
+
+CRITICAL EXTRACTION RULES:
+1. EXACT DATES: Read the exact departure date (and return date if round-trip) from the top search bar ("DEPART" / "RETURN" box, e.g. "Fri, Feb 5, 2027" -> "05 Feb 2027"). Always include the day, month, and year shown.
+2. EXACT PASSENGER COUNT: Read the exact number of travellers from "PASSENGERS & CLASS" (e.g. "3 Travellers, Economy" -> 3, "2 Adults, 1 Child" -> 3). Never default to 1 if a count > 1 is shown.
+3. EXTRACT ALL FARE TIERS (SAVER, FLEXI, CORPORATE, etc.): When a flight card is expanded showing multiple fare rows/tiers (such as "SAVER", "Flexi Plus", "Corporate" / "PARTNER EXCLUSIVE RATE", "IndiGo Upfront", etc.), extract EACH tier as a separate entry in the "flights" array!
+   - Map "SAVER" / "Value" / "Saver" -> "value"
+   - Map "Flexi Plus" / "Flexi" / "Flex" -> "flex"
+   - Map "Corporate" / "SME" / "PARTNER EXCLUSIVE RATE" -> "sme"
+   - Map "Classic" / "Upfront" -> "classic"
+   - Map "Non-Refundable" / "Special" -> "special_non_refundable"
+4. PORTAL TOTAL FARE: Portal screenshots show the total fare for ALL passengers combined. Always extract the actual payable "Offer price" (the lower/un-crossed price, e.g. 21301 rather than strikethrough 21333) into BOTH "baseFare" and "offerPrice" WITHOUT dividing by passengerCount.
+5. INCLUSIONS PER TIER: Check baggage and "Meal-Complimentary"/"Meal-Chargeable" and "Free seats"/"Seat-Chargeable" accurately for each tier.
 
 JSON schema:
 {
@@ -27,7 +39,7 @@ JSON schema:
     "toCity": string, // e.g. "Durgapur" or "RDP"
     "departDate": string, // e.g. "05 Feb 2027"
     "returnDate": string | null,
-    "passengerCount": number, // e.g. 1
+    "passengerCount": number, // exact count from header, e.g. 3
     "cabinClass": "Economy" | "Premium Economy" | "Business"
   },
   "flights": [
@@ -38,9 +50,9 @@ JSON schema:
       "arrivalTime": string, // e.g. "19:40"
       "duration": string, // e.g. "2h 30m"
       "stops": "Non-stop" | "1 Stop" | string,
-      "baseFare": number, // e.g. 21333
-      "offerPrice": number, // e.g. 21301
-      "fareCategory": "value" | "sme" | "flex" | "classic",
+      "baseFare": number, // actual payable Offer price on portal for all pax, e.g. 21301
+      "offerPrice": number, // same payable Offer price, e.g. 21301
+      "fareCategory": "value" | "sme" | "flex" | "classic" | "special_non_refundable",
       "cabinBaggage": string, // e.g. "7 Kg"
       "checkInBaggage": string, // e.g. "15 Kg"
       "mealIncluded": boolean,
@@ -136,7 +148,7 @@ JSON schema:
   "travelClass": string, // e.g. "AC 2 TIER (2A)" or "3A"
   "quota": string, // e.g. "GENERAL QUOTA (GN)"
   "distance": string, // e.g. "608 KM"
-  "totalFare": string, // e.g. "4500" (numeric string)
+  "totalFare": string, // Final all-inclusive "Total Fare" with exact decimals and no commas, e.g. "6241.80" or "4500" (do NOT strip decimal point or use base "Ticket Fare" if "Total Fare" is present)
   "passengers": [
     {
       "name": string, // e.g. "SUNIL KUMAR AGAR"
