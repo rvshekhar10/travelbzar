@@ -37,6 +37,7 @@ import { extractHotelDataWithAI } from '@/services/aiOcrClientService';
 import { getStoredAISettings } from '@/services/aiSettingsService';
 import { getStoredMarkupSettings, MarkupSettings, DEFAULT_MARKUP_SETTINGS } from '@/services/flightQuoteService';
 import { copyTextToClipboard, sharePdfWithAutoCopyCaption } from '@/lib/utils/whatsappShare';
+import { buildBrandedPdfFileName, parsePaxCountFromSummary } from '@/lib/utils/pdfFileName';
 import { ShareToast } from '@/components/common/ShareToast';
 import { useShareToast } from '@/hooks/useShareToast';
 
@@ -200,16 +201,21 @@ export default function HotelQuoteToolPage() {
     settings.agencyLocation
   );
 
+  const brandedHotelFileName = buildBrandedPdfFileName({
+    category: 'H',
+    passengerCount: parsePaxCountFromSummary(hotel.guestSummary, hotel.adultsCount || 1),
+    travelDate: hotel.checkInDate,
+  });
+
   // Single-Click Mobile Share Action (PDF + Auto-Copy Caption Workaround)
   const handleShareAll = async () => {
     setSharing(true);
-    const fileName = `TravelBzar_HotelQuote_${hotel.hotelName.slice(0, 15).replace(/\s+/g, '_')}.pdf`;
 
     try {
       await sharePdfWithAutoCopyCaption({
         pdfBlob: quotePdfBlob,
         pdfUrl: quotePdfUrl,
-        fileName,
+        fileName: brandedHotelFileName,
         title: `Travel BZAR Hotel Quote - ${hotel.hotelName}`,
         captionText: quoteText,
         onCopied: () => {
@@ -577,7 +583,7 @@ export default function HotelQuoteToolPage() {
               <div className="flex items-center gap-2">
                 <a
                   href={quotePdfUrl}
-                  download={`TravelBzar_Hotel_${hotel.hotelName.slice(0, 15).replace(/\s+/g, '_')}.pdf`}
+                  download={brandedHotelFileName}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center gap-1.5 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />

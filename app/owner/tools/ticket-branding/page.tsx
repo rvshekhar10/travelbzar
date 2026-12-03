@@ -31,6 +31,7 @@ import { extractTicketInsightsWithAI } from '@/services/aiOcrClientService';
 import { getStoredAISettings } from '@/services/aiSettingsService';
 import { renderTicketToCanvas } from '@/services/ticketImageService';
 import { copyTextToClipboard, sharePdfWithAutoCopyCaption } from '@/lib/utils/whatsappShare';
+import { buildBrandedPdfFileName, parsePaxCountFromSummary } from '@/lib/utils/pdfFileName';
 import { ShareToast } from '@/components/common/ShareToast';
 import { useShareToast } from '@/hooks/useShareToast';
 
@@ -138,6 +139,14 @@ export default function TicketBrandingToolPage() {
   };
 
   const whatsAppSummaryText = ticket ? generateTicketWhatsAppSummary(ticket) : '';
+  const brandedTicketFileName = ticket
+    ? buildBrandedPdfFileName({
+        category: 'F',
+        pnr: ticket.pnr,
+        passengerCount: ticket.passengers?.length || parsePaxCountFromSummary(ticket.travellerCountSummary, 1),
+        travelDate: ticket.travelDate || ticket.departureDateFormatted,
+      })
+    : 'TB-F-1.pdf';
 
   const [sharing, setSharing] = useState(false);
   const { toastMessage, showToast, dismissToast } = useShareToast();
@@ -147,13 +156,11 @@ export default function TicketBrandingToolPage() {
     if (!ticket) return;
     setSharing(true);
 
-    const fileName = `TravelBzar_ETicket_${ticket.pnr}.pdf`;
-
     try {
       await sharePdfWithAutoCopyCaption({
         pdfBlob: brandedPdfBlob,
         pdfUrl: brandedPdfUrl,
-        fileName,
+        fileName: brandedTicketFileName,
         title: `Travel BZAR E-Ticket - ${ticket.pnr}`,
         captionText: whatsAppSummaryText,
         onCopied: () => {
@@ -507,7 +514,7 @@ export default function TicketBrandingToolPage() {
                 <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3">
                   <a
                     href={brandedPdfUrl}
-                    download={`TravelBzar_ETicket_${ticket.pnr}.pdf`}
+                    download={brandedTicketFileName}
                     className="inline-flex items-center gap-2 bg-[#078A32] hover:bg-[#056B27] active:scale-95 text-white font-black text-xs px-5 py-3 rounded-xl shadow-md transition-all cursor-pointer"
                   >
                     <Download className="w-4 h-4" />

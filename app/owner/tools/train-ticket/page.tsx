@@ -20,6 +20,7 @@ import { extractTrainTicketInsightsWithAI } from '@/services/aiOcrClientService'
 import { getStoredAISettings } from '@/services/aiSettingsService';
 import { Bot, Sliders, Share2 } from 'lucide-react';
 import { copyTextToClipboard, sharePdfWithAutoCopyCaption } from '@/lib/utils/whatsappShare';
+import { buildBrandedPdfFileName } from '@/lib/utils/pdfFileName';
 import { ShareToast } from '@/components/common/ShareToast';
 import { useShareToast } from '@/hooks/useShareToast';
 
@@ -149,12 +150,18 @@ export default function TrainTicketBrandingPage() {
     }
   };
 
+  const brandedTrainFileName = buildBrandedPdfFileName({
+    category: 'T',
+    pnr: insights.pnr,
+    passengerCount: insights.passengers.length || 1,
+    travelDate: insights.dateOfJourney,
+  });
+
   const handleDownload = () => {
     if (!brandedPdfUrl) return;
     const a = document.createElement('a');
     a.href = brandedPdfUrl;
-    const baseName = file?.name?.replace(/\.pdf$/i, '') || insights.pnr || 'IRCTC_Ticket';
-    a.download = `TravelBzar_${baseName}.pdf`;
+    a.download = brandedTrainFileName;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -170,14 +177,12 @@ export default function TrainTicketBrandingPage() {
 
   const handleSendWhatsApp = async () => {
     setSharing(true);
-    const baseName = file?.name?.replace(/\.pdf$/i, '') || insights.pnr || 'IRCTC_Ticket';
-    const fileName = `TravelBzar_${baseName}.pdf`;
 
     try {
       await sharePdfWithAutoCopyCaption({
         pdfBlob: brandedPdfBlob,
         pdfUrl: brandedPdfUrl,
-        fileName,
+        fileName: brandedTrainFileName,
         title: `Travel BZAR Train Ticket - ${insights.pnr || 'ERS'}`,
         captionText: whatsappText,
         phone: clientPhone,

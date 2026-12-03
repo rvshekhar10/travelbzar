@@ -36,6 +36,7 @@ import { extractFlightDataWithAI } from '@/services/aiOcrClientService';
 import { getStoredAISettings } from '@/services/aiSettingsService';
 import { generateTravelBzarQuotationPdf } from '@/services/flightQuotationPdfService';
 import { copyTextToClipboard, sharePdfWithAutoCopyCaption } from '@/lib/utils/whatsappShare';
+import { buildBrandedPdfFileName } from '@/lib/utils/pdfFileName';
 import { ShareToast } from '@/components/common/ShareToast';
 import { useShareToast } from '@/hooks/useShareToast';
 
@@ -223,19 +224,22 @@ export default function FlightQuoteToolPage() {
   };
 
   const quoteText = generateWhatsAppQuoteText(trip, flightOptions, settings);
+  const brandedPdfFileName = buildBrandedPdfFileName({
+    category: 'F',
+    passengerCount: trip.passengerCount,
+    travelDate: trip.departDate,
+  });
 
   // Mobile Single-Button Share Action (PDF + Auto-Copy Caption Workaround)
   const handleShareAll = async () => {
     if (flightOptions.length === 0) return;
     setSharing(true);
 
-    const fileName = `TravelBzar_Quotation_${trip.fromCity.slice(0, 3)}_${trip.toCity.slice(0, 3)}.pdf`;
-
     try {
       await sharePdfWithAutoCopyCaption({
         pdfBlob: quotePdfBlob,
         pdfUrl: quotePdfUrl,
-        fileName,
+        fileName: brandedPdfFileName,
         title: `Travel BZAR Flight Quote - ${trip.fromCity} to ${trip.toCity}`,
         captionText: quoteText,
         onCopied: () => {
@@ -658,7 +662,7 @@ export default function FlightQuoteToolPage() {
               <div className="flex items-center gap-2">
                 <a
                   href={quotePdfUrl}
-                  download={`TravelBzar_Quote_${trip.fromCity.slice(0, 3)}_${trip.toCity.slice(0, 3)}.pdf`}
+                  download={brandedPdfFileName}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center gap-1.5 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
