@@ -27,6 +27,7 @@ import {
   FileText,
   Bot,
   Train,
+  ShieldCheck,
 } from 'lucide-react';
 
 export const MobileBottomNav: React.FC = () => {
@@ -127,6 +128,13 @@ export const MobileBottomNav: React.FC = () => {
         desc: 'Extract dual-portal rates, apply 20% discount rules & share quote',
         badgeText: 'HOTEL',
         icon: Hotel,
+      },
+      {
+        href: '/owner/tools/hotel-voucher',
+        label: 'Hotel Voucher PDF',
+        desc: 'Re-brand supplier hotel vouchers with full policies & amenities',
+        badgeText: 'VOUCHER',
+        icon: ShieldCheck,
       },
       {
         href: '/owner/tools/ticket-branding',

@@ -4,6 +4,12 @@ import { fuseDualHotelData } from './ocrHotelService';
 import { HotelBookingDetails } from './hotelQuoteService';
 import { TicketSummaryInsight, parsePdfTicketInsights, extractTextFromPdfStreamBuffer } from './ticketBrandingService';
 import { IrctcTicketInsights, normalizeTrainFare, parseIrctcTrainTicketInsights } from './trainTicketService';
+import {
+  HotelVoucherDetails,
+  extractHotelVoucherRawText,
+  parseHotelVoucherFromText,
+  sanitizeSupplierBranding,
+} from './hotelVoucherService';
 
 /**
  * Converts a File object to base64 data string
@@ -275,4 +281,206 @@ export async function extractTrainTicketInsightsWithAI(
 
   return baseInsights;
 }
+
+/**
+ * Intelligent Hybrid Hotel Voucher Extractor:
+ * - For PDFs: extracts full multi-page streams via `extractHotelVoucherRawText` and runs
+ *   deterministic JS parsing + optional AI extraction (`mode: 'hotel-voucher'`) to capture
+ *   every policy, fee, room detail, guest name, and amenity without losing third-party detail.
+ * - For Images/Screenshots: runs AI Vision (if enabled) or server Tesseract OCR + JS parser.
+ */
+export async function extractHotelVoucherWithAI(
+  file: File,
+  useAIPower: boolean,
+  onProgress?: (status: string) => void
+): Promise<{ voucher: HotelVoucherDetails; rawText: string }> {
+  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  let rawText = '';
+
+  if (isPdf) {
+    onProgress?.('Decoding multi-page PDF voucher streams...');
+    const buffer = await file.arrayBuffer();
+    rawText = extractHotelVoucherRawText(buffer);
+  }
+
+  let baseVoucher = parseHotelVoucherFromText(rawText);
+
+  if (useAIPower) {
+    try {
+      const aiSettings = await getStoredAISettings();
+      if (aiSettings.apiKey) {
+        onProgress?.(`AI extracting full voucher & hotel policies (${aiSettings.model.split('/')[1] || aiSettings.model})...`);
+
+        const payload: Record<string, any> = {
+          mode: 'hotel-voucher',
+          provider: aiSettings.provider,
+          model: aiSettings.model,
+          apiKey: aiSettings.apiKey,
+          customEndpoint: aiSettings.customEndpoint,
+        };
+
+        if (isPdf && rawText.trim().length >= 80) {
+          payload.extractedPdfText = rawText.slice(0, 18000);
+        } else {
+          payload.imageBase64 = await fileToBase64(file);
+          payload.mimeType = file.type || 'image/jpeg';
+        }
+
+        const res = await fetch('/api/ai-ocr', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+
+        if (res.ok) {
+          const json = await res.json();
+          if (json.success && json.data) {
+            const ai = json.data as Partial<HotelVoucherDetails>;
+            const pickArr = <T,>(aiArr?: T[], fbArr?: T[]): T[] =>
+              Array.isArray(aiArr) && aiArr.length > 0 ? aiArr : fbArr || [];
+
+            const cleanArr = (arr: string[]): string[] =>
+              arr.map((s) => sanitizeSupplierBranding(String(s))).filter(Boolean);
+
+            const isFillerValue = (v?: string): boolean => {
+              const t = (v || '').trim().toLowerCase();
+              return (
+                !t ||
+                /^(?:n\/?a|na|none|null|undefined|nil|-|--|—|not\s+(?:specified|available|provided|applicable)|unknown|tba|tbd|to\s+be\s+advised|confirmed\s+(?:guest|hotel\s+property)|address\s+confirmed\s+with\s+hotel)$/i.test(
+                  t
+                )
+              );
+            };
+
+            const cleanText = (v?: string): string => {
+              const s = sanitizeSupplierBranding(String(v || ''));
+              return isFillerValue(s) ? '' : s;
+            };
+
+            const cleanGuest = (v?: string): string => {
+              const s = cleanText(v);
+              if (!s) return '';
+              if (
+                /^(?:guest(?:\s*\d+)?|adult(?:\s*\d+)?|child(?:\s*\d+)?|lead\s+guest|traveller|traveler|customer(?:\s+name)?|passenger(?:\s*\d+)?|mr\.?\s+guest|ms\.?\s+guest)$/i.test(
+                  s
+                )
+              ) {
+                return '';
+              }
+              return s;
+            };
+
+            const cleanHotelField = (v?: string): string => {
+              const s = cleanText(v);
+              if (!s) return '';
+              // Guard against AI copying Travel BZAR's own agency details into hotel name/address
+              if (/travel\s*bzar|laxmi\s*kunj|rani\s*bandh|dhaiya|dhanbad|9007210697/i.test(s)) {
+                return '';
+              }
+              return s;
+            };
+
+            const aiHotelName = cleanHotelField(ai.hotelName);
+            const aiHotelAddress = cleanHotelField(ai.hotelAddress);
+            const aiLeadGuest = cleanGuest(ai.leadGuestName);
+
+            const merged: HotelVoucherDetails = {
+              bookingStatus: cleanText(ai.bookingStatus) || baseVoucher.bookingStatus || 'CONFIRMED',
+              bookingId: cleanText(ai.bookingId) || baseVoucher.bookingId,
+              confirmationNo: cleanText(ai.confirmationNo) || baseVoucher.confirmationNo,
+              hotelConfirmationNo: cleanText(ai.hotelConfirmationNo) || baseVoucher.hotelConfirmationNo,
+              bookingDate: cleanText(ai.bookingDate) || baseVoucher.bookingDate,
+              hotelName: aiHotelName || baseVoucher.hotelName,
+              starRating: cleanText(ai.starRating) || baseVoucher.starRating,
+              hotelAddress: aiHotelAddress || baseVoucher.hotelAddress,
+              hotelCity: cleanHotelField(ai.hotelCity) || baseVoucher.hotelCity,
+              hotelPhone:
+                ai.hotelPhone && !ai.hotelPhone.includes('9007210697') && !isFillerValue(ai.hotelPhone)
+                  ? ai.hotelPhone.trim()
+                  : baseVoucher.hotelPhone,
+              hotelEmail:
+                ai.hotelEmail && !/travelbzar/i.test(ai.hotelEmail) && !isFillerValue(ai.hotelEmail)
+                  ? ai.hotelEmail.trim()
+                  : baseVoucher.hotelEmail,
+              leadGuestName: aiLeadGuest || baseVoucher.leadGuestName,
+              checkInDate: cleanText(ai.checkInDate) || baseVoucher.checkInDate,
+              checkInTime: cleanText(ai.checkInTime) || baseVoucher.checkInTime,
+              checkInWindowEnd: cleanText(ai.checkInWindowEnd) || baseVoucher.checkInWindowEnd,
+              checkOutDate: cleanText(ai.checkOutDate) || baseVoucher.checkOutDate,
+              checkOutTime: cleanText(ai.checkOutTime) || baseVoucher.checkOutTime,
+              nights: Number(ai.nights) > 0 ? Number(ai.nights) : baseVoucher.nights,
+              totalAdults: Number(ai.totalAdults) > 0 ? Number(ai.totalAdults) : baseVoucher.totalAdults,
+              totalChildren: Number(ai.totalChildren) >= 0 && ai.totalChildren !== undefined
+                ? Number(ai.totalChildren)
+                : baseVoucher.totalChildren,
+              rooms:
+                Array.isArray(ai.rooms) && ai.rooms.length > 0
+                  ? ai.rooms.map((r, i) => ({
+                      roomNumber: r.roomNumber || i + 1,
+                      roomType: cleanText(r.roomType) || baseVoucher.rooms[i]?.roomType || '',
+                      adultsCount: Number(r.adultsCount) || baseVoucher.rooms[i]?.adultsCount || 1,
+                      childrenCount: Number(r.childrenCount) || 0,
+                      adultNames: Array.isArray(r.adultNames)
+                        ? r.adultNames.map((n) => cleanGuest(n)).filter(Boolean)
+                        : baseVoucher.rooms[i]?.adultNames || [],
+                      childNames: Array.isArray(r.childNames)
+                        ? r.childNames.map((n) => cleanGuest(n)).filter(Boolean)
+                        : baseVoucher.rooms[i]?.childNames || [],
+                      mealPlan: cleanText(r.mealPlan) || baseVoucher.rooms[i]?.mealPlan || '',
+                      inclusions: cleanArr(pickArr(r.inclusions, baseVoucher.rooms[i]?.inclusions)),
+                      roomSizeOrBed: cleanText(r.roomSizeOrBed) || baseVoucher.rooms[i]?.roomSizeOrBed || '',
+                      roomAmenities: cleanArr(pickArr(r.roomAmenities, baseVoucher.rooms[i]?.roomAmenities)),
+                    }))
+                  : baseVoucher.rooms,
+              specialServiceRequest: ai.specialServiceRequest || baseVoucher.specialServiceRequest,
+              remarks: cleanArr(pickArr(ai.remarks, baseVoucher.remarks)),
+              idProofPolicy: cleanArr(pickArr(ai.idProofPolicy, baseVoucher.idProofPolicy)),
+              guestProfilePolicy: cleanArr(pickArr(ai.guestProfilePolicy, baseVoucher.guestProfilePolicy)),
+              petsPolicy: cleanArr(pickArr(ai.petsPolicy, baseVoucher.petsPolicy)),
+              cardsAccepted: ai.cardsAccepted || baseVoucher.cardsAccepted,
+              checkInInstructions: cleanArr(pickArr(ai.checkInInstructions, baseVoucher.checkInInstructions)),
+              specialInstructions: cleanArr(pickArr(ai.specialInstructions, baseVoucher.specialInstructions)),
+              mandatoryFees: cleanArr(pickArr(ai.mandatoryFees, baseVoucher.mandatoryFees)),
+              optionalFees: cleanArr(pickArr(ai.optionalFees, baseVoucher.optionalFees)),
+              hotelPolicies: cleanArr(pickArr(ai.hotelPolicies, baseVoucher.hotelPolicies)),
+              bookingTermsAndConditions: cleanArr(
+                pickArr(ai.bookingTermsAndConditions, baseVoucher.bookingTermsAndConditions)
+              ),
+              hotelAmenities: pickArr(ai.hotelAmenities, baseVoucher.hotelAmenities),
+            };
+
+            return {
+              voucher: merged,
+              rawText: rawText || json.rawResponse || JSON.stringify(ai),
+            };
+          }
+        } else {
+          console.warn('AI Hotel Voucher OCR returned non-ok status, using JS parser fallback');
+        }
+      }
+    } catch (aiErr) {
+      console.warn('AI Hotel Voucher extraction error, falling back to JS parser:', aiErr);
+    }
+  }
+
+  // Fallback for image uploads when AI is OFF or failed
+  if (!isPdf && !rawText) {
+    try {
+      onProgress?.('Running standard image OCR on voucher...');
+      const formData = new FormData();
+      formData.append('image', file);
+      const res = await fetch('/api/ocr-flight', { method: 'POST', body: formData });
+      if (res.ok) {
+        const data = await res.json();
+        rawText = data.rawText || '';
+        baseVoucher = parseHotelVoucherFromText(rawText);
+      }
+    } catch (imgErr) {
+      console.warn('Image OCR fallback failed:', imgErr);
+    }
+  }
+
+  return { voucher: baseVoucher, rawText };
+}
+
 

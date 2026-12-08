@@ -4,7 +4,7 @@ import { extractTextFromPdfStreamBuffer } from '@/services/ticketBrandingService
 export const dynamic = 'force-dynamic';
 
 interface AIRequestPayload {
-  mode: 'flight' | 'hotel' | 'ticket' | 'train';
+  mode: 'flight' | 'hotel' | 'ticket' | 'train' | 'hotel-voucher';
   provider?: string;
   model?: string;
   apiKey?: string;
@@ -162,6 +162,74 @@ JSON schema:
 
 Return ONLY the raw JSON object, without code fence or markdown commentary.`;
 
+const HOTEL_VOUCHER_SYSTEM_PROMPT = `You are an expert hotel confirmation voucher parser AI for Travel BZAR.
+You receive multi-page text or screenshots of hotel booking vouchers from any platform.
+Your job is to extract EVERY SINGLE DETAIL faithfully into strictly valid JSON—including confirmation numbers, hotel name & address, guest names, room details, inclusions, room amenities, remarks, special instructions, check-in instructions, mandatory fees (e.g. gala dinner charges), optional fees (breakfast, shuttle, rollaway bed), ID/couple/pet policies, booking terms & conditions, and categorized hotel amenities.
+
+CRITICAL ACCURACY RULES:
+1. STRICTLY NO HALLUCINATION OR RANDOM NAMES: Extract ONLY what is explicitly written in the provided document. If a guest/traveller name, phone, email, or any field is NOT present in the uploaded document, return "" (empty string) or [] (empty array). NEVER invent or copy placeholder names!
+2. EXACT HOTEL NAME & ADDRESS: Extract the property's exact name and address (such as from "Hotel Address Details" or "Hotel in <City>"). NEVER confuse the travel agency's name/address ("TRAVEL BZAR", "LAXMI KUNJ", "DHANBAD", "9007210697", "travelbzar@gmail.com") with the hotel's name, address, phone, or email!
+3. COMPLETE POLICIES & FEES: Extract every policy point, mandatory fee, optional fee, check-in instruction, and booking term completely.
+4. STRIP THIRD-PARTY SUPPLIER BRANDING: Remove supplier URLs or digital signature text ("mytravelagent.online", "travelboutiqueonline.com", "TBO Tek Limited", "Digitally signed by...").
+
+JSON schema:
+{
+  "bookingStatus": string, // "CONFIRMED" or exact status
+  "bookingId": string, // Booking ID or Reference No, or ""
+  "confirmationNo": string, // Supplier Confirmation No, or ""
+  "hotelConfirmationNo": string, // Hotel Confirmation Number, or ""
+  "bookingDate": string, // Booking Date string, or ""
+  "hotelName": string, // Exact Hotel/Property Name only
+  "starRating": string, // Star rating if stated, or ""
+  "hotelAddress": string, // Full Hotel/Property street address (NOT agency address)
+  "hotelCity": string, // Hotel city if stated, or ""
+  "hotelPhone": string, // Hotel phone ONLY (never 9007210697), or ""
+  "hotelEmail": string, // Hotel email(s) ONLY (never travelbzar@gmail.com), or ""
+  "leadGuestName": string, // Exact lead/primary guest name ONLY if stated, else ""
+  "checkInDate": string, // Exact check-in date, or ""
+  "checkInTime": string, // Exact check-in time, or ""
+  "checkInWindowEnd": string, // Check-in end window if stated, or ""
+  "checkOutDate": string, // Exact check-out date, or ""
+  "checkOutTime": string, // Exact check-out time, or ""
+  "nights": number, // Number of nights
+  "totalAdults": number,
+  "totalChildren": number,
+  "rooms": [
+    {
+      "roomNumber": number,
+      "roomType": string,
+      "adultsCount": number,
+      "childrenCount": number,
+      "adultNames": string[], // Exact adult guest names if listed, else []
+      "childNames": string[], // Exact child guest names if listed, else []
+      "mealPlan": string,
+      "inclusions": string[],
+      "roomSizeOrBed": string,
+      "roomAmenities": string[]
+    }
+  ],
+  "specialServiceRequest": string,
+  "remarks": string[],
+  "idProofPolicy": string[],
+  "guestProfilePolicy": string[],
+  "petsPolicy": string[],
+  "cardsAccepted": string,
+  "checkInInstructions": string[],
+  "specialInstructions": string[],
+  "mandatoryFees": string[],
+  "optionalFees": string[],
+  "hotelPolicies": string[],
+  "bookingTermsAndConditions": string[],
+  "hotelAmenities": [
+    {
+      "category": string,
+      "items": string
+    }
+  ]
+}
+
+Return ONLY the raw JSON object, without code fence or markdown commentary.`;
+
 export async function POST(req: NextRequest) {
   try {
     const body: AIRequestPayload = await req.json();
@@ -193,6 +261,7 @@ export async function POST(req: NextRequest) {
     if (mode === 'hotel') systemPrompt = HOTEL_SYSTEM_PROMPT;
     if (mode === 'ticket') systemPrompt = TICKET_SYSTEM_PROMPT;
     if (mode === 'train') systemPrompt = TRAIN_SYSTEM_PROMPT;
+    if (mode === 'hotel-voucher') systemPrompt = HOTEL_VOUCHER_SYSTEM_PROMPT;
 
     // Build user message content: vision multimodal if image is provided, else text
     const userContent: any[] = [];
@@ -241,6 +310,7 @@ export async function POST(req: NextRequest) {
           { role: 'user', content: userContent.length === 1 && typeof userContent[0].text === 'string' ? userContent[0].text : userContent },
         ],
         temperature: 0.1,
+        ...(mode === 'hotel-voucher' ? { max_tokens: 4096 } : {}),
         response_format: { type: 'json_object' },
       }),
     });

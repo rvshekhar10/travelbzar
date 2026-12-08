@@ -21,6 +21,7 @@ import {
   Hotel,
   Bot,
   Train,
+  ShieldCheck,
 } from 'lucide-react';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuth } from '@/lib/firebase/authContext';
@@ -55,6 +56,12 @@ export const OwnerSidebar: React.FC = () => {
       label: 'Hotel Quote OCR',
       badgeText: 'HOTEL',
       icon: Hotel,
+    },
+    {
+      href: '/owner/tools/hotel-voucher',
+      label: 'Hotel Voucher PDF',
+      badgeText: 'VOUCHER',
+      icon: ShieldCheck,
     },
     {
       href: '/owner/tools/ticket-branding',

@@ -78,6 +78,12 @@ export const OwnerTopBar: React.FC = () => {
       icon: Hotel,
     },
     {
+      href: '/owner/tools/hotel-voucher',
+      label: 'Hotel Voucher PDF',
+      badgeText: 'VOUCHER',
+      icon: ShieldCheck,
+    },
+    {
       href: '/owner/tools/ticket-branding',
       label: 'Branded Ticket PDF',
       badgeText: 'PDF',
